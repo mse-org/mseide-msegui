@@ -1095,7 +1095,9 @@ begin
    yb:= 0;
    with bmp.canvas do begin
     font.height:= 14;
-    color:= rgbtocolor((fg shr 16) and $ff,(fg shr 8) and $ff,fg and $ff);
+    font.color:= rgbtocolor((fg shr 16) and $ff,(fg shr 8) and $ff,fg and $ff);
+                                     //drawstring uses the font color
+    color:= font.color;
     yb:= (h + font.ascent - font.descent) div 2;   //first guess of the baseline
     drawstring(utf8tomsestring(atitle),makepoint(0,yb));
    end;
@@ -1155,7 +1157,6 @@ begin
   waylandpopgcstate;
  end;
 end;
-
 //small stubs
 
 function gui_sethighrestimer(const avalue: boolean): guierrorty;
