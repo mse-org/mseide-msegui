@@ -1131,16 +1131,15 @@ begin
   end;
  end;
 end;
+
+
 procedure gdi_moveregion(var drawinfo: drawinfoty); //gdifunc
-{$ifndef usesdl}
 var
  int1,int2: integer;
  po1: pstripety;
-{$endif}
 begin
- {$ifndef usesdl}
  with drawinfo.regionoperation do begin
-  with pregioninfoty(dest)^ do begin
+  with pregioninfoty(source)^ do begin   //regmove sets source, not dest
    stripestart:= stripestart + rect.y;
    stripeend:= stripeend + rect.y;
    if rect.x <> 0 then begin
@@ -1162,7 +1161,6 @@ begin
    end;
   end;
  end;
-{$endif}
 end;
 
 procedure gdi_regionisempty(var drawinfo: drawinfoty); //gdifunc

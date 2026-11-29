@@ -117,6 +117,10 @@ var
  wlc_debug: boolean;                     //writes debug lines
 
 procedure wlc_setdecorated(const win: twlwindow; const value: boolean);
+procedure wlc_setdarkdecoration(const adark: boolean);
+                //dark or light title bars and borders of all windows, takes
+                //precedence over the environment variable MSEWLDARK
+function wlc_darkdecoration: boolean;
 procedure wlc_setcursor(const win: twlwindow; const aname: string);
                               //xcursor name, 'none' hides it, '' default
 procedure wlc_setshape(const win: twlwindow; const w,h: integer;
@@ -332,13 +336,17 @@ const
  wl_btnw = 34;
  wl_grip = 6;
  wl_corner = 14;
- wl_colbaract = $D8D8D8;
- wl_colbarinact = $E8E8E8;
- wl_colbtnhover = $BEBEBE;
- wl_colclosehover = $E04848;
- wl_colfg = $202020;
- wl_colborder = $8A8A8A;
- wl_colline = $B4B4B4;
+
+var                      //colors, light by default, see wlc_setdarkdecoration
+ wl_colbaract: integer = $D8D8D8;
+ wl_colbarinact: integer = $E8E8E8;
+ wl_colbtnhover: integer = $BEBEBE;
+ wl_colclosehover: integer = $E04848;
+ wl_colfg: integer = $202020;
+ wl_colborder: integer = $8A8A8A;
+ wl_colline: integer = $B4B4B4;
+ decordark: boolean;
+ darkexplicit: boolean;   //set by wlc_setdarkdecoration, wins over MSEWLDARK
 
 function csd(const win: twlwindow): boolean;
 begin
@@ -577,6 +585,52 @@ begin
  if win <> nil then begin
   win.decorated:= value;
  end;
+end;
+
+procedure applydecorcolors(const adark: boolean);
+var
+ i: integer;
+begin
+ decordark:= adark;
+ if adark then begin
+  wl_colbaract:= $303030;
+  wl_colbarinact:= $262626;
+  wl_colbtnhover:= $4A4A4A;
+  wl_colclosehover:= $E04848;
+  wl_colfg:= $EEEEEE;
+  wl_colborder:= $1C1C1C;
+  wl_colline:= $1E1E1E;
+ end
+ else begin
+  wl_colbaract:= $D8D8D8;
+  wl_colbarinact:= $E8E8E8;
+  wl_colbtnhover:= $BEBEBE;
+  wl_colclosehover:= $E04848;
+  wl_colfg:= $202020;
+  wl_colborder:= $8A8A8A;
+  wl_colline:= $B4B4B4;
+ end;
+ for i:= 0 to high(windows) do begin
+  if windows[i].titlecache <> nil then begin    //title is rendered with the
+   freesoftsurface(windows[i].titlecache);      //colors, render it again
+   windows[i].titlecache:= nil;
+  end;
+  windows[i].titlekey:= '';
+  if csd(windows[i]) and windows[i].visible then begin
+   wlc_present(windows[i]);
+  end;
+ end;
+end;
+
+procedure wlc_setdarkdecoration(const adark: boolean);
+begin
+ darkexplicit:= true;
+ applydecorcolors(adark);
+end;
+
+function wlc_darkdecoration: boolean;
+begin
+ result:= decordark;
 end;
 
 //shm buffers
@@ -2398,6 +2452,8 @@ end;
 //connection
 
 function wlc_connect: boolean;
+var
+ s: string;
 begin
  result:= false;
  xkbctx:= xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -2456,6 +2512,12 @@ begin
  fpsignal(SIGPIPE,signalhandler(SIG_IGN));   //clipboard readers can go away
  wl_display_roundtrip(display);      //seat capabilities, output mode
  wl_display_roundtrip(display);      //keymap, repeat info
+ if not darkexplicit then begin      //MSEWLDARK=1 dark, 0 light
+  s:= lowercase(GetEnvironmentVariable('MSEWLDARK'));
+  if s <> '' then begin
+   applydecorcolors((s = '1') or (s = 'true') or (s = 'yes') or (s = 'dark'));
+  end;
+ end;
  result:= true;
 end;
 
