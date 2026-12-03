@@ -2380,6 +2380,107 @@ begin
  escapepressed:= false;
 end;
 
+type
+ winscaleinfoty = record
+  id: winidty;
+  rect: rectty;       //logical pixels, screen origin, parent origin if child
+  repos: boolean;
+ end;
+
+procedure winapplyscale(const adpi: integer; const ahwnd: hwnd = 0;
+                                          const suggested: windows.prect = nil);
+                //new system scale at runtime: all windows keep their logical
+                //size, device size and position are recalculated, ahwnd is
+                //placed in the rectangle suggested by windows
+var
+ ar1: array of winscaleinfoty;
+ count1,int1: integer;
+ win1: twindow;
+ id1: winidty;
+ pt1: pointty;
+ child1: boolean;
+begin
+ if (adpi < 96) or (adpi > 96*8) or (adpi = winscale) then begin
+  exit;
+ end;
+ setlength(ar1,application.windowcount);
+ count1:= 0;
+ for int1:= 0 to application.windowcount-1 do begin
+  win1:= application.windows[int1];
+  if win1.haswinid then begin
+   id1:= win1.winid;
+   if windows.iswindow(id1) then begin
+    with ar1[count1] do begin
+     id:= id1;
+     child1:= getwindowlong(id1,gwl_style) and ws_child <> 0;
+     repos:= gui_getwindowsize(id1) = wsi_normal;
+     if child1 then begin
+      getwindowrectpa(id1,rect,pt1);   //parent origin
+     end
+     else begin
+      rect:= getclientrect(id1);
+     end;
+    end;
+    inc(count1);
+   end;
+  end;
+ end;
+ setwinscale(adpi);
+ for int1:= 0 to count1-1 do begin
+  with ar1[int1] do begin
+   if repos then begin
+    if (id = ahwnd) and (suggested <> nil) then begin
+     windows.setwindowpos(id,0,suggested^.left,suggested^.top,
+                    suggested^.right-suggested^.left,
+                    suggested^.bottom-suggested^.top,
+                    swp_nozorder or swp_noactivate);
+    end
+    else begin
+     gui_reposwindow(id,rect);
+    end;
+   end;
+  end;
+ end;
+ for int1:= 0 to count1-1 do begin
+  windows.invalidaterect(ar1[int1].id,nil,false);
+ end;
+end;
+
+function nextdebugscale: integer;
+const
+ debugscales: array[0..3] of integer = (96,120,144,192);
+var
+ int1: integer;
+begin
+ result:= debugscales[0];
+ for int1:= 0 to high(debugscales)-1 do begin
+  if winscale = debugscales[int1] then begin
+   result:= debugscales[int1+1];
+   break;
+  end;
+ end;
+end;
+
+const
+ mse_wm_dpichanged = $02E0;
+
+procedure debugdpichanged(const ahwnd: hwnd);
+                  //test of the WM_DPICHANGED handler without second monitor
+var
+ dpi1: integer;
+ rect1: trect;
+begin
+ dpi1:= nextdebugscale;
+ if windows.getwindowrect(ahwnd,rect1) then begin
+  rect1.right:= rect1.left + ((rect1.right-rect1.left)*dpi1) div winscale;
+  rect1.bottom:= rect1.top + ((rect1.bottom-rect1.top)*dpi1) div winscale;
+  windows.sendmessage(ahwnd,mse_wm_dpichanged,
+                      wparam(dpi1 or (dpi1 shl 16)),lparam(ptruint(@rect1)));
+ end;
+end;
+
+
+
 function WindowProc(ahWnd: HWND; Msg: UINT; wParam: WPARAM; lParam: LPARAM): LRESULT; stdcall;
 
  function checkbutton(const amessage: UINT): mousebuttonty;
@@ -2505,6 +2606,19 @@ begin
                                     charbuffer,timestamp));
    charbuffer:= '';
   end;
+
+     mse_wm_dpichanged: begin
+   if sdldebug then begin
+    debugwriteln('WM_DPICHANGED dpi:'+inttostr(loword(wparam))+
+                       ' hwnd:'+inttostr(ahwnd));
+   end;
+   if getwindowlong(ahwnd,gwl_style) and ws_child = 0 then begin
+    winapplyscale(loword(wparam),ahwnd,windows.prect(lparam));
+    result:= 0;
+    exit;
+   end;
+  end;
+
   wm_close: begin
    if ahwnd = applicationwindow then begin
     eventlist.add(tmseevent.create(ek_terminate));
@@ -2675,12 +2789,24 @@ begin
    result:= 0;
    exit;
   end;
+
   wm_keydown,wm_syskeydown: begin
    shiftstate:= winkeystatetoshiftstate(lparam);
    if lparam and $40000000 <> 0 then begin
     include(shiftstate,ss_repeat);
    end;
    key1:= winkeytokey(wparam,lparam,shiftstate);
+   if sdldebug then begin       //test of the runtime scale change
+    if (ss_ctrl in shiftstate) and (ss_shift in shiftstate) then begin
+     if key1 = key_f11 then begin
+      winapplyscale(nextdebugscale);
+     end;
+     if key1 = key_f12 then begin
+      debugdpichanged(ahwnd);
+     end;
+    end;
+   end;
+
    if key1 = key_escape then begin
     escapepressed:= true;
    end;
@@ -2691,6 +2817,7 @@ begin
     goto nodefwindowproclab; //no windows menu activation
    end;
   end;
+
   wm_keyup,wm_syskeyup: begin
    shiftstate:= winkeystatetoshiftstate(lparam);
    key1:= winkeytokey(wparam,lparam,shiftstate);
@@ -2983,26 +3110,26 @@ var
 // shapebmp: tmaskedbitmap;
  //rgn, rectrgn: HRGN;
  y, startx: integer;
- 
+
 begin
  fillchar(awindow,sizeof(awindow),0);
  with awindow,win32windowty(awindow.platformdata).d,options do begin
   ownerwindow:= applicationwindow;
   windowstyleex:= 0;
- 
+
   if wo_popup in options then begin //does not work in win2000
    windowstyleex:= windowstyleex or ws_ex_noactivate;
   end;
-  
-  if wo_onalldesktops in options then begin 
+
+  if wo_onalldesktops in options then begin
    windowstyleex:= windowstyleex or WS_EX_TOOLWINDOW ;
   end;
-  
+
   // Thanks to Alexander.
  if wo_alwaysontop in options then begin
   windowstyleex:= windowstyleex or WS_EX_TOPMOST;
  end;
- 
+
   if wo_notaskbar in options then begin
    showwindow(applicationwindow,sw_hide);
   end;
@@ -3064,13 +3191,13 @@ begin
    end;
    id:= windows.CreateWindowex(windowstyleex,pchar(classname),nil,
          windowstyle,rect1.x,rect1.y,rect1.cx,rect1.cy,ca2,0,hinstance,nil);
-  
+
    if setgroup and (groupleader = 0) or (wo_groupleader in options) then begin
     groupleaderwindow:= id;
    end;
   end;
-    
-  
+
+
   if id = 0 then begin
    result:= gue_createwindow;
   end
@@ -3101,18 +3228,18 @@ begin
        end else
        begin
        region := CreateRectRgn(0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateRectRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y);
              CombineRgn(region, region, region2, RGN_OR);
             end;
@@ -3121,7 +3248,7 @@ begin
     DeleteObject(region2);
     DeleteObject(region);
    end else
-   
+
    {
    if wo_transparentbackgroundellipse in options then
   begin
@@ -3132,18 +3259,18 @@ begin
        end else
        begin
        region := CreateRectRgn(0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateEllipticRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y);
              CombineRgn(region, region, region2, RGN_OR);
             end;
@@ -3157,16 +3284,16 @@ if (wo_customshape in options)
 then
 begin
     region := CreateRectRgn(0, 0, 0, 0);
-    
+
      mse_shapebmp.options := [bmo_graymask];
-     mse_shapebmp.mask.size := mse_shapebmp.size;  
-    
+     mse_shapebmp.mask.size := mse_shapebmp.size;
+
     for y := 0 to mse_shapebmp.size.cy - 1 do
     begin
       x := 0;
       while x < mse_shapebmp.size.cx do
       begin
-        if (mse_shapebmp.pixels[x, y] and $FFFFFF) > $7F7F7F then 
+        if (mse_shapebmp.pixels[x, y] and $FFFFFF) > $7F7F7F then
         begin
           Inc(x);
           Continue;
@@ -3176,7 +3303,7 @@ begin
         // Collect everything that is "dark"
         while (x < mse_shapebmp.size.cx) and ((mse_shapebmp.pixels[x, y] and $FFFFFF) <= $7F7F7F) do
           Inc(x);
- 
+
         region2 := CreateRectRgn(startx, y, x, y + 1);
         CombineRgn(region, region, region2, RGN_OR);
         DeleteObject(region2);
@@ -3187,7 +3314,7 @@ begin
     SetWindowRgn(id, region, True);
 
 end else
- 
+
    if wo_transparentbackgroundround in options then
    begin
     if length(mse_formchild) = 0 then
@@ -3196,18 +3323,18 @@ end else
        end else
        begin
        region := CreateRoundRectRgn(0, 0, 0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateRoundRectRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y,
                                       mse_radiuscorner, mse_radiuscorner);
              CombineRgn(region, region, region2, RGN_OR);
@@ -3217,7 +3344,7 @@ end else
     DeleteObject(region2);
     DeleteObject(region);
    end;
-    
+
    if not (pos = wp_default) and (parent = 0) then begin
     result:= gui_reposwindow(id,rect);
    end
@@ -3584,6 +3711,8 @@ procedure initwindpi;
           //system dpi is the scale. Environment variable MSEWINSCALE:
           //1 = off (windows scales the windows, blurry), 2..8 = scale factor,
           //>= 100 = percent (150 = 144 dpi).
+          //MSEWINPERMONITOR=1: per monitor awareness, the scale follows
+          //WM_DPICHANGED.
 type
  setprocessdpiawarenesscontextty = function(value: ptrint): longbool; stdcall;
  setprocessdpiawarenessty = function(value: integer): hresult; stdcall;
@@ -3592,21 +3721,33 @@ type
 var
  mod1,mod2: hmodule;
  po1: pointer;
- int1,dpi1: integer;
- bo1: boolean;
+ int1,dpi1,aware1: integer;
+ bo1,permonitor: boolean;
  dc1: hdc;
+ level: string;
 begin
  initwinscale(96);
  int1:= strtointdef(sysutils.getenvironmentvariable('MSEWINSCALE'),0);
  if int1 = 1 then begin
   exit;
  end;
+ permonitor:= sysutils.getenvironmentvariable('MSEWINPERMONITOR') = '1';
+ level:= 'none';                  //none = failed or already set by manifest
  mod1:= windows.getmodulehandlea('user32.dll');
  bo1:= false;
  po1:= windows.getprocaddress(mod1,'SetProcessDpiAwarenessContext');
  if po1 <> nil then begin
-  if setprocessdpiawarenesscontextty(po1)(-2) then begin //system aware
-   bo1:= true;
+  if permonitor then begin
+   if setprocessdpiawarenesscontextty(po1)(-4) then begin //per monitor v2
+    bo1:= true;
+    level:= 'permonitorv2';
+   end;
+  end;
+  if not bo1 then begin
+   if setprocessdpiawarenesscontextty(po1)(-2) then begin //system aware
+    bo1:= true;
+    level:= 'system(context)';
+   end;
   end;
  end;
  if not bo1 then begin
@@ -3614,8 +3755,20 @@ begin
   if mod2 <> 0 then begin
    po1:= windows.getprocaddress(mod2,'SetProcessDpiAwareness');
    if po1 <> nil then begin
-    if setprocessdpiawarenessty(po1)(1) = 0 then begin //system aware
+    if permonitor then begin
+     aware1:= 2;                       //per monitor
+    end
+    else begin
+     aware1:= 1;                       //system aware
+    end;
+    if setprocessdpiawarenessty(po1)(aware1) = 0 then begin
      bo1:= true;
+     if aware1 = 2 then begin
+      level:= 'permonitorv1';
+     end
+     else begin
+      level:= 'system(shcore)';
+     end;
     end;
    end;
   end;
@@ -3625,6 +3778,7 @@ begin
   if po1 <> nil then begin
    if setprocessdpiawarety(po1)() then begin
     bo1:= true;
+    level:= 'system(setprocessdpiaware)';
    end;
   end;
  end;
@@ -3651,7 +3805,8 @@ begin
  initwinscale(dpi1);
  if sdldebug then begin
   debugwriteln('WINSCALE dpi:'+inttostr(winscale)+' aware:'+
-                                                        inttostr(ord(bo1)));
+                inttostr(ord(bo1))+' permonitor:'+inttostr(ord(permonitor))+
+                ' level:'+level);
  end;
 end;
 

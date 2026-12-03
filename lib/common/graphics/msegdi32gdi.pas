@@ -23,6 +23,9 @@ var
           //dpi of the system, 96 = logical pixels are device pixels
           //MSEgui works in logical pixels (1/96 inch), the windows api
           //works in device pixels.
+ winscaleserial: integer = 0;
+          //incremented by setwinscale, window gcs follow in gdi_changegc
+procedure setwinscale(const adpi: integer); //changes the scale at runtime
 procedure initwinscale(const adpi: integer);
 function windev(const avalue: integer): integer;   //logical -> device, rounded
 function winlog(const avalue: integer): integer;   //device -> logical, rounded
@@ -280,7 +283,7 @@ type
  end;
  pgdigraypalettety = ^gdigraypalettety;
 
- win32gcdty = record
+  win32gcdty = record
   flags: gcflagsty;
   gpflags: gcflagsty;
   backgroundcol,foregroundcol: longword;
@@ -306,7 +309,9 @@ type
   gptextureimage: pgpbitmap;
   gpbrush: pgpbrush;
   gppen: pgppen;
+  scaleserial: integer;  //winscaleserial of the last scale update
  end;
+
  {$if sizeof(win32gcdty) > sizeof(gcpty)} {$error 'buffer overflow'}{$ifend}
  win32gcty = record
   case integer of
@@ -413,6 +418,12 @@ begin
  else begin
   winscale:= 96;
  end;
+end;
+
+procedure setwinscale(const adpi: integer);
+begin
+ initwinscale(adpi);
+ inc(winscaleserial);
 end;
 
 function windev(const avalue: integer): integer;
@@ -1593,11 +1604,40 @@ begin
  end;
 end;
 
+procedure checkscalechanged(var agc: gcty);
+                 //window gcs are mapped when they are created, apply a scale
+                 //changed in the meantime
+begin
+ with agc,win32gcty(platformdata).d do begin
+  if scaleserial <> winscaleserial then begin
+   scaleserial:= winscaleserial;
+   if (kind = gck_screen) and (handle <> 0) and
+                                   (handle <> invalidgchandle) then begin
+    setscalemapping(handle);
+    selectcliprgn(handle,0);     //old device pixel clip, the clipregion
+                                 //is sent again by the next paint
+    setbrushorgex(handle,windev(brushorg.x),windev(brushorg.y),nil);
+    exclude(flags,gcf_foregroundpenvalid);  //cosmetic/geometric depends on scale
+    gpflags:= gpflags - [gcf_gppenvalid,gcf_gpregionvalid,
+                                                     gcf_gpbrushoriginvalid];
+    if gpgraphic <> nil then begin
+     gdipresetworldtransform(gpgraphic);
+     if winscale <> 96 then begin
+      gdipscaleworldtransform(gpgraphic,winscale/96,winscale/96,
+                                                         matrixorderprepend);
+     end;
+    end;
+   end;
+  end;
+ end;
+end;
+
 procedure gdi_changegc(var drawinfo: drawinfoty);
 var
  int1,int2: integer;
  reg1: hrgn;
 begin
+ checkscalechanged(drawinfo.gc);
  with drawinfo.gcvalues^,drawinfo.gc,win32gcty(platformdata).d do begin
   if gvm_colorbackground in mask then begin
    exclude(flags,gcf_backgroundbrushvalid);
