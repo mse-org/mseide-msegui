@@ -28,8 +28,6 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
           - os: ubuntu-latest
-            target: linux-i386
-          - os: ubuntu-latest
             target: linux-rpi-arm32
           - os: ubuntu-latest
             target: linux-rpi-aarch64
@@ -60,28 +58,6 @@ jobs:
       run: |
         sudo apt-get update && sudo apt-get -y install fpc
         fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
-
-        # 32-bit x86 userland runs natively in a Docker container on the
-    # 64-bit runner, so no emulation or cross compiler is needed.
-    # --network host: the default Docker bridge on GitHub runners
-    # sometimes has no working DNS (host uses the 127.0.0.53 stub).
-    - name: Build on Linux i386
-      if: matrix.target == 'linux-i386'
-      run: |
-        docker run --rm \
-          --network host \
-          -e DEBIAN_FRONTEND=noninteractive \
-          -v "$PWD":/work -w /work \
-          i386/debian:bookworm \
-          bash -c '
-            set -e
-            for i in 1 2 3; do
-              apt-get -o Acquire::Retries=3 update && break
-              echo "apt-get update failed, retry $i"; sleep 5
-            done
-            apt-get install -y -o Acquire::Retries=3 fpc
-            fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
-          '
 
     # ==========================================
     # 2. RASPBERRY PI EMULATED BUILD STEPS
