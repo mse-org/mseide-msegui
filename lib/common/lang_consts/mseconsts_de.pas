@@ -84,9 +84,9 @@ const
   '&Verzeichnis',         //sc_Dirhk               ///
   '&Home',                //sc_homehk               //
   '&Auf',                 //sc_Uphk                 //
-  '&neues Verzeichnis ',  //sc_New_dirhk            // hotkeys
+  '&Neues Verzeichnis',  //sc_New_dirhk            // hotkeys
   'N&ame',                //sc_Namehk               //
-  '&Verst.Dat.anzeigen',  //sc_Show_hidden_fileshk  //
+  'Versteckte &Dateien anzeigen',  //sc_Show_hidden_fileshk  //
   '&Filter',              //sc_Filterhk            ///
   'Speichern',            //sc_save
   #0214'ffnen',           //sc_open
@@ -131,11 +131,11 @@ const
   'Bearbeiten',              //sc_edit
   'Eintragen',               //sc_post
   'Verwerfen',               //sc_cancel
-  'Auffrischen',             //sc_refresh
+  'Aktualisieren',             //sc_refresh
   'Filter bearbeiten',        //sc_filter_filter
   'Filter-Minimum bearbeiten',//sc_edit_filter_min
   'Filter-Maximum bearbeiten',//sc_filter_edit_max
-  'Filter r'#0252'ckstellen',  //sc_reset_filter
+  'Filter zur'#0252'cksetzen',  //sc_reset_filter
   'Filter ein',               //sc_filter_on
   'Suchen',                   //sc_search
   'Automatisch bearbeiten',   //sc_auto_edit
@@ -167,10 +167,10 @@ const
   'L'#0246'sen',               //sc_float
   'Im Vordergrund',            //sc_stay_on_top
   'Im Hintergrund',            //sc_stay_in_background
-  'Blockiere Unterfenster',    //sc_lock_children
+  'Unterfenster blockieren',    //sc_lock_children
   'Kein Blockieren',           //sc_no_lock
   'Eingabe',                   //sc_input
-  'Schaltfeld',                //sc_button
+  'Schaltfl'#0228'che',                //sc_button
   'Ein',                       //sc_on
   'Aus',                       //sc_off
   'Linker Rand',               //sc_leftborder
@@ -179,7 +179,7 @@ const
   'Unterer Rand',              //sc_bottomborder
   'Textanfang',                //sc_beginoftext
   'Textende',                  //sc_endoftext
-  'Eingabe Modus',             //sc_inputmode
+  'Eingabemodus',             //sc_inputmode
   #$00DC'berschreiben',        //sc_overwrite
   'Gel'#$00F6'scht',           //sc_deleted
   'Kopiert',                   //sc_copied
@@ -191,14 +191,14 @@ const
   'Dateianfang',               //sc_bof
   'Dateiende',                 //sc_eof
   'Sprachausgabe',             //sc_voiceoutput
-  'Wiederhole Sprachausgabe',  //sc_speakagain
+  'Sprachausgabe wiederholen',  //sc_speakagain
   'Erste Spalte',              //sc_firstcol
   'Erste Zeile',               //sc_firstrow
   'Letzte Spalte',             //sc_lastcol
   'Letzte Zeile',              //sc_lastrow
   'Auswahl',                   //sc_selection
-  'Spreche Pfad',              //sc_speakpath
-  'Deaktiviertes Schaltfeld',  //sc_disabledbutton
+  'Pfad sprechen',              //sc_speakpath
+  'Deaktivierte Schaltfl'#0228'che',  //sc_disabledbutton
   'Erstes Feld',               //sc_firstfield
   'Letztes Feld',              //sc_lastfield
   'Erstes Element',            //sc_firstelement
