@@ -61,12 +61,13 @@ jobs:
         sudo apt-get update && sudo apt-get -y install fpc
         fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
 
-    # 32-bit x86 userland runs natively in a Docker container on the
+        # 32-bit x86 userland runs natively in a Docker container on the
     # 64-bit runner, so no emulation or cross compiler is needed.
     - name: Build on Linux i386
       if: matrix.target == 'linux-i386'
       run: |
         docker run --rm \
+          --network host \
           -e DEBIAN_FRONTEND=noninteractive \
           -v "$PWD":/work -w /work \
           i386/debian:bookworm \
@@ -75,8 +76,7 @@ jobs:
             apt-get install -y fpc &&
             fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
           '
-
-    # ==========================================
+      # ==========================================
     # 2. RASPBERRY PI EMULATED BUILD STEPS
     # ==========================================
     - name: Cache ARM32 OS Container Environment
