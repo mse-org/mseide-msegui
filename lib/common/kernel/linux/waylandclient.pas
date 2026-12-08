@@ -76,6 +76,7 @@ type
    titlekey: string;
    titlew: integer;
    titleact: boolean;
+   titlescale: integer;
    decorstate: integer;
    minimized: boolean;          //set by the caller
    sysdnd: boolean;             //accepts drag and drop (wo_sysdnd)
@@ -116,10 +117,13 @@ const
  BTN_MIDDLE = $112;
 
 type
- twltitlerenderer = function(const atitle: string; const w,h: integer;
-                    const bg,fg: longword): psoftsurfacety;
-                    //renders the title into a new surface w x h, bg = background
-                    //color (RRGGBB), fg = text color, the caller frees the surface
+  twltitlerenderer = function(const atitle: string; const w,h: integer;
+                    const bg,fg: longword; const scale120: integer): psoftsurfacety;
+                    //renders the title into a new surface, w x h logical units,
+                    //scale120 = device pixels per unit in 1/120, the surface has
+                    //round(w*scale120/120) x round(h*scale120/120) pixels and
+                    //its scale is set. bg = background color (RRGGBB), fg = text
+                    //color, the caller frees the surface
 
 var
  wlc_titlerenderer: twltitlerenderer;   //nil = no title text
@@ -597,25 +601,26 @@ begin
  tw:= ow - 6 * wl_btnw;                   //centered between symmetric margins
  if (tw > 0) and (win.title <> '') and assigned(wlc_titlerenderer) then begin
   if (win.titlecache = nil) or (win.titlekey <> win.title) or
-         (win.titlew <> tw) or (win.titleact <> win.activated) then begin
+         (win.titlew <> tw) or (win.titleact <> win.activated) or
+         (win.titlescale <> winscale(win)) then begin
    if win.titlecache <> nil then begin
     freesoftsurface(win.titlecache);
    end;
-   win.titlecache:= wlc_titlerenderer(win.title,tw,wl_barheight,bar,wl_colfg);
+   win.titlecache:= wlc_titlerenderer(win.title,tw,wl_barheight,bar,wl_colfg,
+                                                              winscale(win));
    win.titlekey:= win.title;
    win.titlew:= tw;
    win.titleact:= win.activated;
+   win.titlescale:= winscale(win);
   end;
   if win.titlecache <> nil then begin
    //the first and the last row of the bar are the outline and the separator
    //line, they must stay visible
    softcopy(dst,3 * wl_btnw,1,win.titlecache,
-            softrect(0,1,win.titlecache^.width,win.titlecache^.height - 2),
-                                                                    false);
+            softrect(0,1,tw,wl_barheight - 2),false);
   end;
  end;
 end;
-
 
 procedure applyconstraints(const win: twlwindow);
 var
@@ -1180,6 +1185,7 @@ begin
   exit;
  end;
  with win do begin
+  setwinscale(win,globalscale120);   //hidden windows missed scale changes
   surface:= wl_compositor_create_surface(compositor);
   wl_proxy_set_user_data(surface,win);
   vpdest:= false;
@@ -2548,8 +2554,8 @@ begin
    writeln('output scale ',outscale);
    flush(system.output);
   end;
-  for i:= 0 to high(windows) do begin   //windows without a fractional scale
-   if windows[i].fracpref = 0 then begin
+  if (viewporter = nil) or (fracmgr = nil) then begin
+   for i:= 0 to high(windows) do begin   //no fractional protocol: integer only
     setwinscale(windows[i],outscale * 120);
    end;
   end;

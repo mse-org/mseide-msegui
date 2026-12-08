@@ -1078,37 +1078,45 @@ end;
 //title text of the client side decoration
 
 function rendertitle(const atitle: string; const w,h: integer;
-                                 const bg,fg: longword): psoftsurfacety;
+                     const bg,fg: longword;
+                     const scale120: integer): psoftsurfacety;
 var
  bmp: tbitmap1;
  src,src1: psoftsurfacety;
- x,y,minx,maxx,miny,yb,dx,dy,inkw: integer;
+ x,y,minx,maxx,miny,yb,dx,dy,inkw,dw,dh,s,ol: integer;
  po: plongword;
  bgpix: longword;
 begin
  result:= nil;
+ s:= scale120;
+ if s < 120 then begin
+  s:= 120;
+ end;
+ dw:= (w * s + 60) div 120;          //device pixels
+ dh:= (h * s + 60) div 120;
+ ol:= (s + 119) div 120;             //device rows of the outline
  waylandpushgcstate;                 //nested drawing must not disturb the
  try                                 //state of the running canvas
   bmp:= tbitmap1.create(bmk_rgb);
   try
-   bmp.size:= makesize(w,h);
+   bmp.size:= makesize(dw,dh);
    bmp.init(rgbtocolor((bg shr 16) and $ff,(bg shr 8) and $ff,bg and $ff));
    yb:= 0;
    with bmp.canvas do begin
-    font.height:= 14;
+    font.height:= (14 * s + 60) div 120;
     font.color:= rgbtocolor((fg shr 16) and $ff,(fg shr 8) and $ff,fg and $ff);
                                      //drawstring uses the font color
     color:= font.color;
-    yb:= (h + font.ascent - font.descent) div 2;   //first guess of the baseline
+    yb:= (dh + font.ascent - font.descent) div 2;  //first guess of the baseline
     drawstring(utf8tomsestring(atitle),makepoint(0,yb));
    end;
    src:= psoftsurfacety(ptruint(bmp.handle));
    if src <> nil then begin
-    result:= createsoftsurface(w,h);
-    softcopy(result,0,0,src,softrect(0,0,w,h),false);
-    for y:= 0 to h-1 do begin
+    result:= createsoftsurface(dw,dh);
+    softcopy(result,0,0,src,softrect(0,0,dw,dh),false);
+    for y:= 0 to dh-1 do begin
      po:= plongword(ptruint(result^.pixels) + ptruint(y*result^.pitch));
-     for x:= 0 to w-1 do begin
+     for x:= 0 to dw-1 do begin
       po^:= po^ or $ff000000;
       inc(po);
      end;
@@ -1116,12 +1124,12 @@ begin
     //find the extent of the text, the background is the color of the first
     //pixel
     bgpix:= plongword(result^.pixels)^;
-    minx:= w;
+    minx:= dw;
     maxx:= -1;
-    miny:= h;
-    for y:= 0 to h-1 do begin
+    miny:= dh;
+    for y:= 0 to dh-1 do begin
      po:= plongword(ptruint(result^.pixels) + ptruint(y*result^.pitch));
-     for x:= 0 to w-1 do begin
+     for x:= 0 to dw-1 do begin
       if po^ <> bgpix then begin
        if x < minx then begin
         minx:= x;
@@ -1138,18 +1146,19 @@ begin
     end;
     if maxx >= minx then begin
      inkw:= maxx - minx + 1;
-     dx:= (w - inkw) div 2;                 //centered horizontally
+     dx:= (dw - inkw) div 2;                 //centered horizontally
      //vertical: center the box from the top of the letters to the baseline
-     dy:= (h - (yb - miny)) div 2 - miny;
-     if miny + dy < 1 then begin
-      dy:= 1 - miny;                        //keep the outline row free
+     dy:= (dh - (yb - miny)) div 2 - miny;
+     if miny + dy < ol then begin
+      dy:= ol - miny;                        //keep the outline row free
      end;
-     src1:= createsoftsurface(w,h);
-     softfillrect(src1,softrect(0,0,w,h),bgpix and $ffffff,255);
-     softcopy(src1,dx,dy,result,softrect(minx,0,inkw,h),false);
+     src1:= createsoftsurface(dw,dh);
+     softfillrect(src1,softrect(0,0,dw,dh),bgpix and $ffffff,255);
+     softcopy(src1,dx,dy,result,softrect(minx,0,inkw,dh),false);
      freesoftsurface(result);
      result:= src1;
     end;
+    softsetscale120(result,s);               //logical size = w x h again
    end;
   finally
    bmp.free;
@@ -1158,6 +1167,7 @@ begin
   waylandpopgcstate;
  end;
 end;
+
 //small stubs
 
 function gui_sethighrestimer(const avalue: boolean): guierrorty;
