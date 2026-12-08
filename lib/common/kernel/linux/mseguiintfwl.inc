@@ -10,13 +10,14 @@
 
 
 { Pure Wayland backend (no libx11, no SDL).
-  Build with -dusewayland, unit path kernel/wayland, include path kernel/sdl
-  (for msesdl.inc).
+  Build with -dusewayland or -dusehybrid, unit paths kernel/linux and kernel
+  (msesdl.inc is included relative to this file).
 
   Windows: winidty = ptruint(twlwindow) (see waylandclient.pas). Window
   positions are virtual: toplevels remember the position MSEgui gave them,
   popups are placed relative to their parent.
   Pixmaps: pixmapty = ptruint(psoftsurfacety) (see msesoftsurface.pas). }
+  
 {$warn 5033 on}
 
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
@@ -1343,10 +1344,10 @@ begin
                                   ' dist ',dist.x,',',dist.y);
     flush(system.output);
    end;
-   //rect is the SOURCE area, it lands at rect + dist (like XCopyArea on
-   //X11). The destination is only limited by the surface, not by rect.
+   //rect is the SOURCE area in logical units, it lands at rect + dist (like
+   //XCopyArea on X11). The destination is only limited by the surface.
    //softcopy handles overlapping rows and columns of the same surface.
-   r:= intersectrect(rect,makerect(0,0,surf^.width,surf^.height));
+   r:= intersectrect(rect,makerect(0,0,win.width,win.height));
    if (r.cx > 0) and (r.cy > 0) then begin
     saveclip:= surf^.clip;
     softresetclip(surf);
@@ -1357,7 +1358,6 @@ begin
   end;
  end;
 end;
-
 
 function gui_stackunderwindow(id: winidty; predecessor: winidty): guierrorty;
 begin

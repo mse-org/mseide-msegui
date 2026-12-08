@@ -17,7 +17,8 @@ unit msesoftsurface;
   drawing, clipping and copying functions are logical units, one logical unit
   is surf^.scale device pixels. Exceptions in device pixels: softclear,
   softblendmask, softreadpixels, softgetpixel. With scale = 1 everything
-  behaves as without a scale. }
+  behaves as without a scale.
+  The scale is rational (scale120, 1/120 steps) and that scale is the rounded-up integer. }
 {$mode objfpc}{$h+}
 {$R-}{$Q-}
 
@@ -35,8 +36,12 @@ type
   pitch: integer;          //bytes per row
   owned: boolean;          //pixels were allocated by createsoftsurface
   clip: softrectty;        //device pixels
-  scale: integer;          //device pixels per logical unit, >= 1, default 1
+  scale: integer;          //device pixels per logical unit, rounded up, >= 1,
+                           //default 1
+  scale120: integer;       //device pixels per logical unit in 1/120,
+                           //default 120, 120*scale for integer scales
  end;
+
  psoftsurfacety = ^softsurfacety;
 
 function softrect(const x,y,cx,cy: integer): softrectty;
@@ -55,8 +60,13 @@ procedure softresize(const surf: psoftsurfacety; const w,h: integer);
                           //new area is 0, the surface record stays the same,
                           //the clip is reset, w and h are device pixels
 procedure softsetscale(const surf: psoftsurfacety; const scale: integer);
-                          //device pixels per logical unit, values < 1 are
-                          //taken as 1, the clip is reset
+                          //integer scale: device pixels per logical unit,
+                          //values < 1 are taken as 1, the clip is reset
+procedure softsetscale120(const surf: psoftsurfacety; const scale120: integer);
+                          //fractional scale in 1/120 (180 = 1.5), values < 120
+                          //are taken as 120, the clip is reset
+function softtodev(const surf: psoftsurfacety; const v: integer): integer;
+                          //logical -> device pixels, rounded
 
 //primitives
 procedure softclear(const surf: psoftsurfacety; const color: longword);
@@ -228,6 +238,45 @@ begin
  end;
 end;
 
+function mulscale(const v,s120: integer): integer;
+                              //round(v * s120 / 120), halves round up
+var
+ i64: int64;
+begin
+ i64:= int64(v) * s120 + 60;
+ if i64 >= 0 then begin
+  result:= i64 div 120;
+ end
+ else begin
+  result:= -((-i64 + 119) div 120);        //floor
+ end;
+end;
+
+function devrect(const surf: psoftsurfacety; const r: softrectty): softrectty;
+                              //logical rect -> device rect, both edges are
+                              //rounded so neighbours never leave gaps
+var
+ s,x2,y2: integer;
+begin
+ s:= surf^.scale120;
+ result.x:= mulscale(r.x,s);
+ result.y:= mulscale(r.y,s);
+ x2:= mulscale(r.x + r.cx,s);
+ y2:= mulscale(r.y + r.cy,s);
+ result.cx:= x2 - result.x;
+ result.cy:= y2 - result.y;
+end;
+
+function softtodev(const surf: psoftsurfacety; const v: integer): integer;
+begin
+ if softvalid(surf) then begin
+  result:= mulscale(v,surf^.scale120);
+ end
+ else begin
+  result:= v;
+ end;
+end;
+
 function pixelpo(const surf: psoftsurfacety; const x,y: integer): plongword;
 begin
  result:= plongword(pbyte(surf^.pixels) + y*surf^.pitch + x*4);
@@ -259,41 +308,7 @@ begin
  result:= (a shl 24) or (r shl 16) or (g shl 8) or b;
 end;
 
-function createsoftsurface(const w,h: integer): psoftsurfacety;
-begin
- result:= nil;
- if (w <= 0) or (h <= 0) or (int64(w) * h * 4 > maxsurfacebytes) then begin
-  exit;                      //empty or absurdly large, 32 bit overflow
- end;
- new(result);
- addlive(result);
- result^.width:= w;
- result^.height:= h;
- result^.pitch:= w * 4;
- result^.owned:= true;
- result^.scale:= 1;
- getmem(result^.pixels,result^.pitch * h);
- fillchar(result^.pixels^,result^.pitch * h,0);
- softresetclip(result);
-end;
 
-function wrapsoftsurface(const pixels: pointer;
-                          const w,h,pitch: integer): psoftsurfacety;
-begin
- result:= nil;
- if (pixels = nil) or (w <= 0) or (h <= 0) or (pitch < w * 4) then begin
-  exit;
- end;
- new(result);
- addlive(result);
- result^.pixels:= pixels;
- result^.width:= w;
- result^.height:= h;
- result^.pitch:= pitch;
- result^.owned:= false;
- result^.scale:= 1;
- softresetclip(result);
-end;
 
 procedure freesoftsurface(var surf: psoftsurfacety);
 begin
@@ -307,18 +322,7 @@ begin
  end;
 end;
 
-procedure softsetclip(const surf: psoftsurfacety; const rect: softrectty);
-var
- s: integer;
-begin
- if not softvalid(surf) then begin
-  exit;
- end;
- s:= surf^.scale;
- surf^.clip:= intersectrect(softrect(rect.x * s,rect.y * s,rect.cx * s,
-                                                            rect.cy * s),
-                                  softrect(0,0,surf^.width,surf^.height));
-end;
+
 
 procedure softresetclip(const surf: psoftsurfacety);
 begin
@@ -360,18 +364,76 @@ begin
  softresetclip(surf);
 end;
 
-procedure softsetscale(const surf: psoftsurfacety; const scale: integer);
+function createsoftsurface(const w,h: integer): psoftsurfacety;
+begin
+ result:= nil;
+ if (w <= 0) or (h <= 0) or (int64(w) * h * 4 > maxsurfacebytes) then begin
+  exit;                      //empty or absurdly large, 32 bit overflow
+ end;
+ new(result);
+ addlive(result);
+ result^.width:= w;
+ result^.height:= h;
+ result^.pitch:= w * 4;
+ result^.owned:= true;
+ result^.scale:= 1;
+ result^.scale120:= 120;
+ getmem(result^.pixels,result^.pitch * h);
+ fillchar(result^.pixels^,result^.pitch * h,0);
+ softresetclip(result);
+end;
+
+function wrapsoftsurface(const pixels: pointer;
+                          const w,h,pitch: integer): psoftsurfacety;
+begin
+ result:= nil;
+ if (pixels = nil) or (w <= 0) or (h <= 0) or (pitch < w * 4) then begin
+  exit;
+ end;
+ new(result);
+ addlive(result);
+ result^.pixels:= pixels;
+ result^.width:= w;
+ result^.height:= h;
+ result^.pitch:= pitch;
+ result^.owned:= false;
+ result^.scale:= 1;
+ result^.scale120:= 120;
+ softresetclip(result);
+end;
+
+procedure softsetclip(const surf: psoftsurfacety; const rect: softrectty);
 begin
  if not softvalid(surf) then begin
   exit;
  end;
- if scale < 1 then begin
-  surf^.scale:= 1;
+ surf^.clip:= intersectrect(devrect(surf,rect),
+                           softrect(0,0,surf^.width,surf^.height));
+end;
+
+procedure softsetscale120(const surf: psoftsurfacety; const scale120: integer);
+begin
+ if not softvalid(surf) then begin
+  exit;
+ end;
+ if scale120 < 120 then begin
+  surf^.scale120:= 120;
  end
  else begin
-  surf^.scale:= scale;
+  surf^.scale120:= scale120;
  end;
+ surf^.scale:= (surf^.scale120 + 119) div 120;
  softresetclip(surf);
+end;
+
+procedure softsetscale(const surf: psoftsurfacety; const scale: integer);
+begin
+ if scale < 1 then begin
+  softsetscale120(surf,120);
+ end
+ else begin
+  softsetscale120(surf,scale * 120);
+ end;
 end;
 
 procedure softclear(const surf: psoftsurfacety; const color: longword);
@@ -423,19 +485,15 @@ end;
 
 procedure softfillrect(const surf: psoftsurfacety; const rect: softrectty;
                        const color: longword; const alpha: byte);
-var
- s: integer;
 begin
  if (alpha = 0) or not softvalid(surf) then begin
   exit;
  end;
- s:= surf^.scale;
- if s = 1 then begin
+ if surf^.scale120 = 120 then begin
   rawfillrect(surf,rect,color,alpha);
  end
  else begin
-  rawfillrect(surf,softrect(rect.x * s,rect.y * s,rect.cx * s,rect.cy * s),
-                                                                color,alpha);
+  rawfillrect(surf,devrect(surf,rect),color,alpha);
  end;
 end;
 
@@ -443,14 +501,12 @@ procedure softdrawpoint(const surf: psoftsurfacety; const x,y: integer;
                        const color: longword; const alpha: byte);
 var
  po: plongword;
- s: integer;
 begin
  if (alpha = 0) or not softvalid(surf) then begin
   exit;
  end;
- s:= surf^.scale;
- if s <> 1 then begin                    //a block of scale * scale pixels
-  rawfillrect(surf,softrect(x * s,y * s,s,s),color,alpha);
+ if surf^.scale120 <> 120 then begin     //a block of one logical unit
+  rawfillrect(surf,devrect(surf,softrect(x,y,1,1)),color,alpha);
   exit;
  end;
  if (x < surf^.clip.x) or (y < surf^.clip.y) or
@@ -642,18 +698,11 @@ end;
 procedure softcopyscaled(const dest: psoftsurfacety; const drect: softrectty;
                    const src: psoftsurfacety; const srect: softrectty;
                    const blend: boolean);
-var
- sd,ss: integer;
 begin
  if not softvalid(dest) or not softvalid(src) then begin
   exit;
  end;
- sd:= dest^.scale;
- ss:= src^.scale;
- rawcopyscaled(dest,softrect(drect.x * sd,drect.y * sd,drect.cx * sd,
-                                                         drect.cy * sd),
-               src,softrect(srect.x * ss,srect.y * ss,srect.cx * ss,
-                                                         srect.cy * ss),blend);
+ rawcopyscaled(dest,devrect(dest,drect),src,devrect(src,srect),blend);
 end;
 
 procedure softcopy(const dest: psoftsurfacety; const dx,dy: integer;
@@ -661,26 +710,26 @@ procedure softcopy(const dest: psoftsurfacety; const dx,dy: integer;
                    const blend: boolean);
 var
  sd,ss: integer;
+ drect,srect: softrectty;
 begin
  if not softvalid(dest) or not softvalid(src) then begin
   exit;
  end;
- sd:= dest^.scale;
- ss:= src^.scale;
- if sd = ss then begin
-  if sd = 1 then begin
-   rawcopy(dest,dx,dy,src,srcrect,blend);
-  end
-  else begin
-   rawcopy(dest,dx * sd,dy * sd,src,
-          softrect(srcrect.x * sd,srcrect.y * sd,srcrect.cx * sd,
-                                                srcrect.cy * sd),blend);
-  end;
+ sd:= dest^.scale120;
+ ss:= src^.scale120;
+ if (sd = 120) and (ss = 120) then begin
+  rawcopy(dest,dx,dy,src,srcrect,blend);
  end
- else begin                       //different scales: dest <> src
-  rawcopyscaled(dest,softrect(dx * sd,dy * sd,srcrect.cx * sd,srcrect.cy * sd),
-               src,softrect(srcrect.x * ss,srcrect.y * ss,srcrect.cx * ss,
-                                                srcrect.cy * ss),blend);
+ else begin
+  srect:= devrect(src,srcrect);
+  drect:= devrect(dest,softrect(dx,dy,srcrect.cx,srcrect.cy));
+  if (sd = ss) and ((dest = src) or ((drect.cx = srect.cx) and
+                                             (drect.cy = srect.cy))) then begin
+   rawcopy(dest,drect.x,drect.y,src,srect,blend);   //same size: plain copy
+  end
+  else begin                       //other scale, or a rounding difference of
+   rawcopyscaled(dest,drect,src,srect,blend);       //one pixel: stretch
+  end;
  end;
 end;
 

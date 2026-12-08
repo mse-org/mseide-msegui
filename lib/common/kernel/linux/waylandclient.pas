@@ -24,9 +24,10 @@ unit waylandclient;
 {$mode objfpc}{$h+}
 
 interface
+
 uses
  ctypes,BaseUnix,sysutils,msesoftsurface,waylandbase,waylandcore,
- waylandxdgshell,xkbcommon;
+ waylandxdgshell,waylandviewporter,waylandfractionalscale,xkbcommon;
 
 type
  twlwindowkind = (wlk_toplevel,wlk_popup,wlk_tooltip);
@@ -82,7 +83,15 @@ type
    shapew,shapeh: integer;      //client area coordinates, 0 = no shape
    fade: integer;               //window opacity: 0 = opaque (default),
                                 //1..255 = faded, 256 = invisible
-   destructor destroy; override; end;
+   
+   scale120: integer;           //device pixels per logical unit in 1/120,
+                                //120 = 1.0, 180 = 1.5
+   fracpref: integer;           //preferred_scale of the compositor, 0 = none
+   viewport,fracobj: pointer;   //wp_viewport, wp_fractional_scale_v1
+   vpdest: boolean;             //viewport destination is set
+   destructor destroy; override;
+   
+  end;
 
  twlevent = record
   kind: twleventkind;
@@ -199,6 +208,9 @@ implementation
 
 var
  display,registry,compositor,shm,wmbase,seat,output: pointer;
+ viewporter,fracmgr: pointer;   //wp_viewporter, wp_fractional_scale_manager_v1
+ outscale: integer = 1;         //integer scale of the output
+ fracscale: integer;            //last preferred_scale of the compositor, 0 = none
  wlpointer,wlkeyboard: pointer;
  grabserial: cuint32;      //serial of the last button or key press: popup
                            //grabs, move and resize are checked against it
@@ -232,7 +244,8 @@ var
  kl: twl_keyboard_listener;
  ol: twl_output_listener;
  bl: twl_buffer_listener;
-
+ fsl: twp_fractional_scale_v1_listener;
+ 
 function memfd_create(name: pchar; flags: cuint): cint; cdecl;
                                  external 'c' name 'memfd_create';
 
@@ -386,6 +399,70 @@ end;
 function outh(const win: twlwindow): integer;
 begin
  result:= win.height + offy(win) + offx(win);
+end;
+
+function scaleround(const v,s120: integer): integer;
+                              //round(v * s120 / 120), halves round up
+var
+ i64: int64;
+begin
+ i64:= int64(v) * s120 + 60;
+ if i64 >= 0 then begin
+  result:= i64 div 120;
+ end
+ else begin
+  result:= -((-i64 + 119) div 120);
+ end;
+end;
+
+function globalscale120: integer;
+begin
+ if (fracscale > 0) and (viewporter <> nil) then begin
+  result:= fracscale;
+ end
+ else begin
+  result:= outscale * 120;
+ end;
+end;
+
+function winscale(const win: twlwindow): integer;
+begin
+ result:= win.scale120;
+ if result < 120 then begin
+  result:= 120;
+ end;
+end;
+
+function devoutw(const win: twlwindow): integer;   //buffer size in pixels
+begin
+ result:= scaleround(outw(win),winscale(win));
+end;
+
+function devouth(const win: twlwindow): integer;
+begin
+ result:= scaleround(outh(win),winscale(win));
+end;
+
+procedure applysurfacescale(const win: twlwindow);
+                              //before the commit of a new buffer
+var
+ s: integer;
+begin
+ with win do begin
+  s:= winscale(win);
+  if (s mod 120 = 0) or (viewport = nil) then begin   //integer: buffer scale
+   if vpdest and (viewport <> nil) then begin
+    wp_viewport_set_destination(viewport,-1,-1);
+   end;
+   vpdest:= false;
+   wl_surface_set_buffer_scale(surface,(s + 119) div 120);
+  end
+  else begin                                     //fractional: viewport
+   wl_surface_set_buffer_scale(surface,1);
+   wp_viewport_set_destination(viewport,outw(win),outh(win));
+   vpdest:= true;
+  end;
+ end;
 end;
 
 function hittest(const win: twlwindow; const sx,sy: integer): integer;
@@ -667,16 +744,19 @@ begin
  end;
 end;
 
+
 function allocbuffers(const win: twlwindow): boolean;
 var
- fd,i,stride: integer;
+ fd,i,stride,dw,dh: integer;
  pool: pointer;
 begin
  result:= false;
  with win do begin
   freebuffers(win);
-  stride:= outw(win) * 4;
-  poolsize:= stride * outh(win) * 2;
+  dw:= devoutw(win);
+  dh:= devouth(win);
+  stride:= dw * 4;
+  poolsize:= stride * dh * 2;
   fd:= memfd_create('mseguiwl',0);
   if fd < 0 then begin
    exit;
@@ -693,13 +773,13 @@ begin
   for i:= 0 to high(bufs) do begin
    bufs[i].window:= win;
    bufs[i].busy:= false;
-   bufs[i].buffer:= wl_shm_pool_create_buffer(pool,i * stride * outh(win),
-                         outw(win),outh(win),stride,wl_shm_format_argb8888);
+   bufs[i].buffer:= wl_shm_pool_create_buffer(pool,i * stride * dh,
+                         dw,dh,stride,wl_shm_format_argb8888);
    wl_buffer_add_listener(bufs[i].buffer,@bl,@bufs[i]);
   end;
   wl_shm_pool_destroy(pool);       //the buffers keep the memory alive
-  bufw:= outw(win);
-  bufh:= outh(win);
+  bufw:= dw;
+  bufh:= dh;
  end;
  result:= true;
 end;
@@ -707,18 +787,19 @@ end;
 
 procedure applyshapealpha(const win: twlwindow; const dst: psoftsurfacety);
 var
- x,y,ox,oy,sx,sy: integer;
+ x,y,ox,oy,sx,sy,s: integer;
  po: plongword;
  deco: boolean;
 begin
  ox:= offx(win);
  oy:= offy(win);
+ s:= winscale(win);
  deco:= csd(win);
  for y:= 0 to dst^.height-1 do begin
   po:= plongword(ptruint(dst^.pixels) + ptruint(y*dst^.pitch));
-  sy:= y - oy;
+  sy:= (y * 120) div s - oy;          //device -> logical
   for x:= 0 to dst^.width-1 do begin
-   sx:= x - ox;
+   sx:= (x * 120) div s - ox;
    if deco and ((sx < 0) or (sy < 0) or (sx >= win.width) or
                                            (sy >= win.height)) then begin
     po^:= po^ or $ff000000;       //title bar and borders stay visible
@@ -811,7 +892,7 @@ begin
    pendingpresent:= true;           //done when the window is configured
    exit;
   end;
-  if (poolmem = nil) or (bufw <> outw(win)) or (bufh <> outh(win)) then begin
+  if (poolmem = nil) or (bufw <> devoutw(win)) or (bufh <> devouth(win)) then begin
    if not allocbuffers(win) then begin
     exit;
    end;
@@ -830,6 +911,7 @@ begin
   pendingpresent:= false;
   dst:= wrapsoftsurface(pbyte(poolmem) + idx * bufw * 4 * bufh,
                                               bufw,bufh,bufw * 4);
+  softsetscale120(dst,winscale(win));   //decoration and client in logical units
   if csd(win) then begin
    softclear(dst,0);
    drawdecoration(win,dst);
@@ -842,6 +924,7 @@ begin
    applyopacity(win,dst);
   end;
   freesoftsurface(dst);
+  applysurfacescale(win);
   wl_surface_attach(surface,bufs[idx].buffer,0,0);
   wl_surface_damage_buffer(surface,0,0,bufw,bufh);
   wl_surface_commit(surface);
@@ -899,19 +982,81 @@ begin
  inherited;
 end;
 
+
 procedure applysize(const win: twlwindow; const w,h: integer);
+var
+ s: integer;
 begin
  if (w > 0) and (h > 0) then begin
   win.width:= w;
   win.height:= h;
+  s:= winscale(win);
   if win.back = nil then begin
-   win.back:= createsoftsurface(w,h);
+   win.back:= createsoftsurface(scaleround(w,s),scaleround(h,s));
+   softsetscale120(win.back,s);
   end
   else begin
-   softresize(win.back,w,h);
+   softresize(win.back,scaleround(w,s),scaleround(h,s));
   end;
  end;
 end;
+
+procedure setwinscale(const win: twlwindow; const s120: integer);
+var
+ s: integer;
+begin
+ s:= s120;
+ if s < 120 then begin
+  s:= 120;
+ end;
+ if (win = nil) or (winscale(win) = s) then begin
+  exit;
+ end;
+ win.scale120:= s;
+ if win.back <> nil then begin
+  softresize(win.back,scaleround(win.width,s),scaleround(win.height,s));
+  softsetscale120(win.back,s);
+  softclear(win.back,0);               //content of the old scale is useless
+ end;
+ if wlc_debug then begin
+  writeln('window scale ',s,'/120');
+  flush(system.output);
+ end;
+ if win.configured then begin
+  pushevent(newevent(wle_expose,win));   //MSEgui repaints, buffers follow
+ end;
+end;
+
+var
+ curtheme: pwl_cursor_theme;
+ cursurface: pointer;
+ curname: string;
+ curserial,enterserial: cuint32;
+ curthemescale: integer;
+
+procedure onfracpreferred(data: pointer; fs: pointer;
+                                                  scale: cuint32); cdecl;
+var
+ win: twlwindow;
+ s: integer;
+begin
+ win:= twlwindow(data);
+ s:= integer(scale);
+ if s < 120 then begin
+  s:= 120;
+ end;
+ if wlc_debug then begin
+  writeln('preferred scale ',s,'/120');
+  flush(system.output);
+ end;
+ win.fracpref:= s;
+ if s <> fracscale then begin
+  fracscale:= s;
+  curname:= '';                        //load the cursor again, see setcursorimage
+ end;
+ setwinscale(win,s);
+end;
+
 
 procedure onwmping(data: pointer; wm: pointer; serial: cuint32); cdecl;
 begin
@@ -1018,11 +1163,14 @@ begin
   hoverzone:= -1;
   decorstate:= -1;
   appid:= 'msegui';
+  scale120:= globalscale120;
  end;
+    
  applysize(result,w,h);
  setlength(windows,length(windows) + 1);
  windows[high(windows)]:= result;
 end;
+
 
 procedure wlc_show(const win: twlwindow);
 var
@@ -1034,6 +1182,18 @@ begin
  with win do begin
   surface:= wl_compositor_create_surface(compositor);
   wl_proxy_set_user_data(surface,win);
+  vpdest:= false;
+  fracpref:= 0;
+  if viewporter <> nil then begin
+   viewport:= wp_viewporter_get_viewport(viewporter,surface);
+   if fracmgr <> nil then begin
+    wp_fractional_scale_v1_noop_listener(fsl);
+    fsl.preferred_scale:= @onfracpreferred;
+    fracobj:= wp_fractional_scale_manager_v1_get_fractional_scale(fracmgr,
+                                                                     surface);
+    wp_fractional_scale_v1_add_listener(fracobj,@fsl,win);
+   end;
+  end;
   xsurface:= xdg_wm_base_get_xdg_surface(wmbase,surface);
   xdg_surface_add_listener(xsurface,@xsl,win);
   pendw:= 0;
@@ -1111,6 +1271,16 @@ begin
    xdg_surface_destroy(xsurface);
    xsurface:= nil;
   end;
+  if fracobj <> nil then begin
+   wp_fractional_scale_v1_destroy(fracobj);
+   fracobj:= nil;
+  end;
+  if viewport <> nil then begin
+   wp_viewport_destroy(viewport);
+   viewport:= nil;
+  end;
+  vpdest:= false;
+  fracpref:= 0;
   if surface <> nil then begin
    wl_surface_destroy(surface);
    surface:= nil;
@@ -1257,19 +1427,13 @@ end;
 
 //cursor
 
-var
- curtheme: pwl_cursor_theme;
- cursurface: pointer;
- curname: string;
- curserial,enterserial: cuint32;
- outscale: integer = 1;             //integer scale of the output
- curthemescale: integer;
 
 procedure setcursorimage(const aname: string);
 var
  cur: pwl_cursor;
  img: pwl_cursor_image;
  buf: pointer;
+ cs: integer;
 begin
  if (wlpointer = nil) or (shm = nil) or (compositor = nil) then begin
   exit;
@@ -1283,13 +1447,14 @@ begin
   wl_pointer_set_cursor(wlpointer,enterserial,nil,0,0);
   exit;
  end;
- if (curtheme <> nil) and (curthemescale <> outscale) then begin
-  wl_cursor_theme_destroy(curtheme);     //output scale changed
+ cs:= (globalscale120 + 119) div 120;       //integer scale of the cursor
+ if (curtheme <> nil) and (curthemescale <> cs) then begin
+  wl_cursor_theme_destroy(curtheme);     //scale changed
   curtheme:= nil;
  end;
  if curtheme = nil then begin
-  curtheme:= wl_cursor_theme_load(nil,24 * outscale,shm);
-  curthemescale:= outscale;
+  curtheme:= wl_cursor_theme_load(nil,24 * cs,shm);
+  curthemescale:= cs;
  end;
  if curtheme = nil then begin
   exit;
@@ -1309,14 +1474,15 @@ begin
  if cursurface = nil then begin
   cursurface:= wl_compositor_create_surface(compositor);
  end;
- wl_surface_set_buffer_scale(cursurface,outscale);
+ wl_surface_set_buffer_scale(cursurface,cs);
  wl_surface_attach(cursurface,buf,0,0);
  wl_surface_damage_buffer(cursurface,0,0,img^.width,img^.height);
  wl_surface_commit(cursurface);
  wl_pointer_set_cursor(wlpointer,enterserial,cursurface,
-                       img^.hotspot_x div cuint32(outscale),
-                       img^.hotspot_y div cuint32(outscale));
+                       img^.hotspot_x div cuint32(cs),
+                       img^.hotspot_y div cuint32(cs));
 end;
+
 
 procedure applycursor(const win: twlwindow);
 var
@@ -2369,6 +2535,8 @@ begin
 end;
 
 procedure onoutputscale(data: pointer; op: pointer; factor: cint32); cdecl;
+var
+ i: integer;
 begin
  if factor < 1 then begin
   factor:= 1;
@@ -2380,13 +2548,21 @@ begin
    writeln('output scale ',outscale);
    flush(system.output);
   end;
+  for i:= 0 to high(windows) do begin   //windows without a fractional scale
+   if windows[i].fracpref = 0 then begin
+    setwinscale(windows[i],outscale * 120);
+   end;
+  end;
  end;
 end;
 
 procedure wlc_screensize(out w,h: integer);
+var
+ s: integer;
 begin
- w:= screenw div outscale;           //logical size, like the windows
- h:= screenh div outscale;
+ s:= globalscale120;
+ w:= (screenw * 120) div s;          //logical size, like the windows
+ h:= (screenh * 120) div s;
  if (w <= 0) or (h <= 0) then begin
   w:= 1024;                         //MSEgui must never see an empty screen
   h:= 768;
@@ -2401,6 +2577,13 @@ var
  s: string;
 begin
  s:= iface;
+ if s = 'wp_viewporter' then begin
+  viewporter:= wl_registry_bind(reg,name,@wp_viewporter_interface,1);
+ end;
+ if s = 'wp_fractional_scale_manager_v1' then begin
+  fracmgr:= wl_registry_bind(reg,name,
+                            @wp_fractional_scale_manager_v1_interface,1);
+ end;
  if s = 'wl_data_device_manager' then begin
   if version > 3 then begin
    version:= 3;

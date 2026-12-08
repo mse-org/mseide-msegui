@@ -83,6 +83,7 @@ type
    procedure drawglyph(var drawinfo: drawinfoty; const pos: pointty;
                                       const bitmap: pbitmapdataty); override;
    function drawscale(const drawinfo: drawinfoty): integer; override;
+   function drawscale120(const drawinfo: drawinfoty): integer; override;
   public
    procedure drawstring16(var drawinfo: drawinfoty;
                                     const afont: fontty); override;
@@ -153,6 +154,17 @@ begin
  surf:= gcsurf(drawinfo);
  if softvalid(surf) then begin
   result:= surf^.scale;          //window surfaces of a HiDPI output
+ end;
+end;
+
+function twaylandftfontcache.drawscale120(const drawinfo: drawinfoty): integer;
+var
+ surf: psoftsurfacety;
+begin
+ result:= 120;
+ surf:= gcsurf(drawinfo);
+ if softvalid(surf) then begin
+  result:= surf^.scale120;
  end;
 end;
 
@@ -730,7 +742,7 @@ procedure gdi_fillrect(var drawinfo: drawinfoty);
 var
  surf: psoftsurfacety;
  r: softrectty;
- xx,yy,x0,y0,x1,y1,sc: integer;
+ xx,yy,x0,y0,x1,y1: integer;
  p: longword;
 begin
  with drawinfo do begin
@@ -739,8 +751,7 @@ begin
                                          rect.rect^.cx,rect.rect^.cy);
   if (gcdata(drawinfo)^.d.currentrop = rop_xor) and (df_brush in gc.drawingflags) then begin
    //dotted xor frame (focus rectangle): invert every second pixel
-   //logical units, one unit is surf^.scale device pixels
-   sc:= surf^.scale;
+   //logical units, converted to device pixels with softtodev
    x0:= r.x;
    y0:= r.y;
    x1:= r.x + r.cx;
@@ -751,16 +762,16 @@ begin
    if y0 < 0 then begin
     y0:= 0;
    end;
-   if x1 > surf^.width div sc then begin
-    x1:= surf^.width div sc;
+   if x1 > (surf^.width * 120) div surf^.scale120 then begin
+    x1:= (surf^.width * 120) div surf^.scale120;
    end;
-   if y1 > surf^.height div sc then begin
-    y1:= surf^.height div sc;
+   if y1 > (surf^.height * 120) div surf^.scale120 then begin
+    y1:= (surf^.height * 120) div surf^.scale120;
    end;
    for yy:= y0 to y1-1 do begin
     for xx:= x0 to x1-1 do begin
      if ((xx + yy) and 1) = 0 then begin
-      p:= softgetpixel(surf,xx * sc,yy * sc) xor $00FFFFFF;
+      p:= softgetpixel(surf,softtodev(surf,xx),softtodev(surf,yy)) xor $00FFFFFF;
       softdrawpoint(surf,xx,yy,p and $00FFFFFF,255);
      end;
     end;

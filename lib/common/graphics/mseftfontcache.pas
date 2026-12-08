@@ -56,6 +56,11 @@ type
                     //default 1. If > 1 the glyphs are rendered with a font
                     //of scale * size, the layout stays the one of the
                     //normal size.
+ 
+   function drawscale120(const drawinfo: drawinfoty): integer; virtual;
+                    //device pixels per logical unit in 1/120 (180 = 1.5),
+                    //default drawscale * 120
+ 
   public
    constructor create(var ainstance: tftfontcache);
    destructor destroy; override;
@@ -124,8 +129,8 @@ type
                const forceload: boolean): boolean;
                             //true if found
    procedure renderglyph(var ainfo: pglyphinfoty);
-   function scaledface(const ascale: integer): tftface;
-                            //nil if not possible
+   function scaledface(const ascale120: integer): tftface;
+                            //scale in 1/120, nil if not possible
  end;
 
 { tftfontcache }
@@ -302,6 +307,25 @@ begin
  result:= 1;
 end;
 
+function tftfontcache.drawscale120(const drawinfo: drawinfoty): integer;
+begin
+ result:= drawscale(drawinfo) * 120;
+end;
+
+function scalemul(const v,s120: integer): integer;
+                              //round(v * s120 / 120), halves round up
+var
+ i64: int64;
+begin
+ i64:= int64(v) * s120 + 60;
+ if i64 >= 0 then begin
+  result:= i64 div 120;
+ end
+ else begin
+  result:= -((-i64 + 119) div 120);
+ end;
+end;
+
 procedure tftfontcache.drawstring16(var drawinfo: drawinfoty;
                                                      const afont: fontty);
 var
@@ -317,11 +341,11 @@ begin
   if count = 0 then begin
    exit;
   end;
-  sc:= drawscale(drawinfo);
+  sc:= drawscale120(drawinfo);
   face:= tftface(pointer(afont));
   po2:= pointer(text);
   sface:= nil;
-  if sc > 1 then begin
+  if sc > 120 then begin
    sface:= face.scaledface(sc);
   end;
   if sface = nil then begin               //normal size
@@ -345,7 +369,7 @@ begin
   end
   else begin                              //scaled: layout of the normal size,
    xl:= pos^.x + origin.x;                //glyphs of the large face
-   y1:= (pos^.y + origin.y) * sc - 1;
+   y1:= scalemul(pos^.y + origin.y,sc) - 1;
    for int1:= 0 to count-1 do begin
     if face.getglyph(po2^[int1],po1,false) then begin  //advance, normal size
      if sface.getglyph(po2^[int1],po4,true) then begin
@@ -354,7 +378,7 @@ begin
       end;
       if po4^.bitmap <> 0 then begin
        po3:= pointer(pchar(sface.fbuffer)+po4^.bitmap);
-       pt1.x:= xl * sc + po3^.left;
+       pt1.x:= scalemul(xl,sc) + po3^.left;
        pt1.y:= y1 - po3^.top;
        drawglyph(drawinfo,pt1,po3);
       end;
@@ -389,23 +413,23 @@ begin
  ft_done_face(fface);
 end;
 
-function tftface.scaledface(const ascale: integer): tftface;
+function tftface.scaledface(const ascale120: integer): tftface;
 var
  ftface: pft_face;
 begin
  result:= nil;
- if (ascale < 1) or (ffile = '') then begin
+ if (ascale120 < 120) or (ffile = '') then begin
   exit;
  end;
- if (fscaled <> nil) and (fscaledscale = ascale) then begin
+ if (fscaled <> nil) and (fscaledscale = ascale120) then begin
   result:= fscaled;
   exit;
  end;
  if ft_new_face(ftlib,pchar(ffile),findex,ftface) = 0 then begin
-  if ft_set_pixel_sizes(ftface,0,fheight * ascale) = 0 then begin
+  if ft_set_pixel_sizes(ftface,0,(fheight * ascale120 + 60) div 120) = 0 then begin
    fscaled.free;                      //other scale, the old glyphs are useless
    fscaled:= tftface.create(ftface);
-   fscaledscale:= ascale;
+   fscaledscale:= ascale120;
    result:= fscaled;
   end
   else begin
