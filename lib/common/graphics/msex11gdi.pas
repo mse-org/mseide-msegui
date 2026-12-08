@@ -35,12 +35,18 @@ function x11regiontorects(const aregion: regionty): rectarty;
 function x11getdefaultfontnames: defaultfontnamesty;
 
 var
- x11scale: integer = 1;  //device pixels per logical unit, 1 = HiDPI off
+ x11scale: integer = 1;  //device pixels per logical unit rounded up, 1 = HiDPI off
+ x11scale120: integer = 120; //device pixels per logical unit in 1/120, 180 = 1.5
  x11ppmmscale: integer = 1; //pixels per mm are divided by this, = x11scale
                             //unless MSEX11PPMM=dev
+procedure setx11scale120(const avalue: integer);   //sets x11scale120 and x11scale
+function x11mul(const avalue,ascale120: integer): integer;
+                                          //round(avalue * ascale120 / 120)
 function x11dev(const avalue: integer): integer;     //logical -> device
 function x11log(const avalue: integer): integer;     //device -> logical,
                                                      //rounded down
+function x11lognear(const avalue: integer): integer; //device -> logical,
+                                                     //rounded to nearest
 function x11logup(const avalue: integer): integer;   //device -> logical,
                                                      //rounded up
 function x11devrect(const arect: rectty): rectty;
@@ -216,18 +222,58 @@ uses
  msesys,msesonames,sysutils,msefcfontselect,msedynload,
  msepolytria,mselinetria,mseellipsetria;
 
+procedure setx11scale120(const avalue: integer);
+begin
+ if avalue < 120 then begin
+  x11scale120:= 120;
+ end
+ else begin
+  x11scale120:= avalue;
+ end;
+ x11scale:= (x11scale120 + 119) div 120;
+end;
+
+function x11mul(const avalue,ascale120: integer): integer;
+var
+ i64: int64;
+begin
+ i64:= int64(avalue) * ascale120 + 60;
+ if i64 >= 0 then begin
+  result:= i64 div 120;
+ end
+ else begin
+  result:= -((-i64 + 119) div 120);        //floor
+ end;
+end;
+
 function x11dev(const avalue: integer): integer;
 begin
- result:= avalue * x11scale;
+ result:= x11mul(avalue,x11scale120);
 end;
 
 function x11log(const avalue: integer): integer;
+var
+ i64: int64;
 begin
- if avalue >= 0 then begin
-  result:= avalue div x11scale;
+ i64:= int64(avalue) * 120;
+ if i64 >= 0 then begin
+  result:= i64 div x11scale120;
  end
  else begin
-  result:= -((-avalue + x11scale - 1) div x11scale);
+  result:= -((-i64 + x11scale120 - 1) div x11scale120);
+ end;
+end;
+
+function x11lognear(const avalue: integer): integer;
+var
+ i64: int64;
+begin
+ i64:= int64(avalue) * 120 + x11scale120 div 2;
+ if i64 >= 0 then begin
+  result:= i64 div x11scale120;
+ end
+ else begin
+  result:= -((-i64 + x11scale120 - 1) div x11scale120);
  end;
 end;
 
@@ -237,11 +283,15 @@ begin
 end;
 
 function x11devrect(const arect: rectty): rectty;
+var
+ x2,y2: integer;
 begin
- result.x:= arect.x * x11scale;
- result.y:= arect.y * x11scale;
- result.cx:= arect.cx * x11scale;
- result.cy:= arect.cy * x11scale;
+ result.x:= x11dev(arect.x);       //both edges are rounded, no gaps
+ result.y:= x11dev(arect.y);
+ x2:= x11dev(arect.x + arect.cx);
+ y2:= x11dev(arect.y + arect.cy);
+ result.cx:= x2 - result.x;
+ result.cy:= y2 - result.y;
 end;
 
 function x11logrect(const arect: rectty): rectty;
@@ -396,7 +446,8 @@ type
  xftstatesty = set of xftstatety;
  x11gcdty = record
   triainfo: triainfoty; //first!
-  devscale: integer;      //device pixels per logical unit, 1 for pixmaps
+  devscale120: integer;   //device pixels per logical unit in 1/120, 120 for
+                          //pixmaps
   gcdrawingflags: drawingflagsty;
   gcrasterop: rasteropty;
   gcclipregion: regionty;
@@ -426,13 +477,19 @@ type
    1: (_bufferspace: gcpty;);
  end;
 
-function gcscale(const agc: gcty): integer;
-          //scale of the paint device, windows only, pixmaps are logical
+function gcscale120(const agc: gcty): integer;
+          //scale of the paint device in 1/120, windows only, pixmaps are logical
 begin
- result:= x11gcty(agc.platformdata).d.devscale;
- if result < 1 then begin
-  result:= 1;
+ result:= x11gcty(agc.platformdata).d.devscale120;
+ if result < 120 then begin
+  result:= 120;
  end;
+end;
+
+function gcmul(const agc: gcty; const avalue: integer): integer;
+                                        //logical -> device pixels of the gc
+begin
+ result:= x11mul(avalue,gcscale120(agc));
 end;
 
 var
@@ -675,10 +732,10 @@ begin
 //                             {$ifdef xboolean}false{$else}0{$endif});
    with x11gcty(gcpo^.platformdata).d do begin
     if kind = gck_screen then begin
-     devscale:= x11scale;     //windows are drawn in device pixels
+     devscale120:= x11scale120; //windows are drawn in device pixels
     end
     else begin
-     devscale:= 1;            //pixmaps stay logical
+     devscale120:= 120;       //pixmaps stay logical
     end;
    end;
    error:= gde_ok;
@@ -876,14 +933,14 @@ var
  po1,rectspo: pxrectangle;
  boxpo: pbox;
  int1: integer;
- sc,ox,oy: integer;
+ ox,oy: integer;
 begin
 {$ifdef mse_debuggdisync}
  checkgdilock;
 {$endif}
- sc:= gcscale(gc);           //regions are logical, the device is scaled
- ox:= gc.cliporigin.x * sc;
- oy:= gc.cliporigin.y * sc;
+                             //regions are logical, the device is scaled
+ ox:= gcmul(gc,gc.cliporigin.x);
+ oy:= gcmul(gc,gc.cliporigin.y);
  {$ifdef FPC} {$checkpointer off} {$endif}
  with pxregion(aregion)^ do begin
   if numrects > 0 then begin
@@ -891,10 +948,10 @@ begin
    getmem(rectspo,numrects*sizeof(xrectangle));
    po1:= rectspo;
    for int1:= numrects - 1 downto 0 do begin
-    rectspo^.x:= boxpo^.x1 * sc;
-    rectspo^.y:= boxpo^.y1 * sc;
-    rectspo^.width:= (boxpo^.x2-boxpo^.x1) * sc;
-    rectspo^.height:= (boxpo^.y2-boxpo^.y1) * sc;
+    rectspo^.x:= gcmul(gc,boxpo^.x1);          //edges are rounded
+    rectspo^.y:= gcmul(gc,boxpo^.y1);
+    rectspo^.width:= gcmul(gc,boxpo^.x2) - rectspo^.x;
+    rectspo^.height:= gcmul(gc,boxpo^.y2) - rectspo^.y;
     inc(boxpo);
     inc(rectspo);
    end;
@@ -1262,7 +1319,7 @@ var
  int1: integer;
  needslinecheck: boolean;
  dashes1: string;
- i1: integer;
+ i1,i2: integer;
 
 begin
 {$ifdef mse_debuggdisync}
@@ -1329,12 +1386,15 @@ begin
    xmask:= xmask or gclinewidth;
    xvalues.line_width:=
                    (lineinfo.width + linewidthroundvalue) shr linewidthshift;
-   if gcscale(drawinfo.gc) > 1 then begin
+   if gcscale120(drawinfo.gc) > 120 then begin
     if xvalues.line_width = 0 then begin
-     xvalues.line_width:= gcscale(drawinfo.gc);   //thin line = 1 logical pixel
+     xvalues.line_width:= gcmul(drawinfo.gc,1);   //thin line = 1 logical pixel
     end
     else begin
-     xvalues.line_width:= xvalues.line_width * gcscale(drawinfo.gc);
+     xvalues.line_width:= gcmul(drawinfo.gc,xvalues.line_width);
+    end;
+    if xvalues.line_width < 1 then begin
+     xvalues.line_width:= 1;
     end;
    end;
    triainfo.linewidth:= xvalues.line_width;
@@ -1358,14 +1418,18 @@ begin
     end;
     triainfo.xftdashes:= dashes;
     int1:= length(dashes);
-    if (int1 <> 0) and (gcscale(drawinfo.gc) > 1) then begin
+    if (int1 <> 0) and (gcscale120(drawinfo.gc) > 120) then begin
      dashes1:= dashes;
      for i1:= 1 to int1 do begin
-      if byte(dashes1[i1]) * gcscale(drawinfo.gc) > 255 then begin
+      i2:= gcmul(drawinfo.gc,byte(dashes1[i1]));
+      if i2 > 255 then begin
        dashes1[i1]:= #255;
       end
       else begin
-       dashes1[i1]:= char(byte(dashes1[i1]) * gcscale(drawinfo.gc));
+       if i2 < 1 then begin
+        i2:= 1;                          //a dash must not become 0
+       end;
+       dashes1[i1]:= char(i2);
       end;
      end;
      triainfo.xftdashes:= dashes1;
@@ -1409,7 +1473,7 @@ begin
    if fhasxft then begin
     xftfont:= pxftfont(font);
     xftfontdata:= @x11fontdataty(fontdata^.platformdata).d;
-    if (gcscale(drawinfo.gc) > 1) and (xftfontdata^.xftfontscaled <> nil) then begin
+    if (gcscale120(drawinfo.gc) > 120) and (xftfontdata^.xftfontscaled <> nil) then begin
      xftfont:= xftfontdata^.xftfontscaled;     //drawing size, device pixels
     end;
    end
@@ -1440,10 +1504,10 @@ begin
   end;
   if gvm_brushorigin in mask then begin
    xmask:= xmask or gctilestipxorigin or gctilestipyorigin;
-   xvalues.ts_x_origin:= brushorigin.x * gcscale(drawinfo.gc);
-   xvalues.ts_y_origin:= brushorigin.y * gcscale(drawinfo.gc);
-   xftbrushorigin.x:= -brushorigin.x * gcscale(drawinfo.gc);
-   xftbrushorigin.y:= -brushorigin.y * gcscale(drawinfo.gc);
+   xvalues.ts_x_origin:= gcmul(drawinfo.gc,brushorigin.x);
+   xvalues.ts_y_origin:= gcmul(drawinfo.gc,brushorigin.y);
+   xftbrushorigin.x:= -gcmul(drawinfo.gc,brushorigin.x);
+   xftbrushorigin.y:= -gcmul(drawinfo.gc,brushorigin.y);
   end;
 
   if gvm_brush in mask then begin
@@ -2000,15 +2064,21 @@ begin
      drawinfo.getfont.ok:= true;
      getxftfontdata(po2,drawinfo);
      x11fontdataty(platformdata).d.xftfontscaled:= nil;
-     if x11scale > 1 then begin     //the same font for the scaled windows
+     if x11scale120 > 120 then begin     //the same font for the scaled windows
       fontinfo1:= fontinfo;
       if fontinfo1[fn_pixel_size] <> '*' then begin
        fontinfo1[fn_pixel_size]:=
-                    inttostr(strtointdef(fontinfo1[fn_pixel_size],0)*x11scale);
+                    inttostr(x11mul(strtointdef(fontinfo1[fn_pixel_size],0),
+                                                              x11scale120));
       end;
-      if fontinfo1[fn_average_width] <> '*' then begin
+      if x11scale120 mod 120 <> 0 then begin
+       fontinfo1[fn_average_width]:= '*';  //a rounded width would make
+                                           //fontconfig stretch the glyphs
+      end
+      else if fontinfo1[fn_average_width] <> '*' then begin
        fontinfo1[fn_average_width]:=
-                  inttostr(strtointdef(fontinfo1[fn_average_width],0)*x11scale);
+                  inttostr(x11mul(strtointdef(fontinfo1[fn_average_width],0),
+                                                              x11scale120));
       end;
       po5:= buildxftpat(drawinfo.getfont.fontdata^,fontinfo1,false);
       po6:= xftfontmatch(appdisp,xdefaultscreen(appdisp),po5,@res1);
@@ -2357,7 +2427,7 @@ begin
 {$ifdef mse_debuggdisync}
  checkgdilock;
 {$endif}
- fillchar(maskgc,sizeof(maskgc),0);  //devscale must not be garbage
+ fillchar(maskgc,sizeof(maskgc),0);  //devscale120 must not be garbage
  xvalues.graphics_exposures:= {$ifdef xboolean}false{$else}0{$endif};
  with drawinfo,copyarea,sourcerect^,gc,x11gcty(platformdata).d do begin
   dkind:= kind;
@@ -2981,7 +3051,7 @@ begin
       with x11gcty(gc.platformdata).d.xftfontdata^ do begin
        fascent:= xftascent;
        fdescent:= xftdescent;
-       if (gcscale(gc) > 1) and (xftfontscaled <> nil) then begin
+       if (gcscale120(gc) > 120) and (xftfontscaled <> nil) then begin
         fascent:= xftfontscaled^.ascent;
         fdescent:= xftfontscaled^.descent;
        end;
@@ -3038,8 +3108,8 @@ begin
  checkgdilock;
 {$endif}
  with drawinfo,gc do begin
-  xsetcliporigin(appdisp,tgc(handle),cliporigin.x * gcscale(drawinfo.gc),
-                                      cliporigin.y * gcscale(drawinfo.gc));
+  xsetcliporigin(appdisp,tgc(handle),gcmul(drawinfo.gc,cliporigin.x),
+                                      gcmul(drawinfo.gc,cliporigin.y));
  end;
 end;
 
@@ -3415,7 +3485,7 @@ end;
 var
  scalepoints: array of pointty;
 
-procedure scaledrawinfopoints(var drawinfo: drawinfoty; const sc,shift: integer);
+procedure scaledrawinfopoints(var drawinfo: drawinfoty; const sc120,shift: integer);
 var
  i1: integer;
  po1,po2: ppointty;
@@ -3427,14 +3497,14 @@ begin
   po1:= points;
   po2:= @scalepoints[0];
   for i1:= 0 to count - 1 do begin
-   po2^.x:= po1^.x * sc;
-   po2^.y:= po1^.y * sc;
+   po2^.x:= x11mul(po1^.x,sc120);
+   po2^.y:= x11mul(po1^.y,sc120);
    inc(po1);
    inc(po2);
   end;
   points:= @scalepoints[0];
-  origin.x:= origin.x * sc + shift;
-  origin.y:= origin.y * sc + shift;
+  origin.x:= x11mul(origin.x,sc120) + shift;
+  origin.y:= x11mul(origin.y,sc120) + shift;
  end;
 end;
 
@@ -3444,8 +3514,8 @@ var
  pointsbefore: ppointty;
  originbefore: pointty;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_drawlines(drawinfo);
  end
  else begin
@@ -3455,7 +3525,7 @@ begin
    scaledrawinfopoints(drawinfo,sc,0);
   end
   else begin
-   scaledrawinfopoints(drawinfo,sc,sc div 2); //center of the logical pixel
+   scaledrawinfopoints(drawinfo,sc,sc div 240); //center of the logical pixel
   end;
   gdi_drawlines(drawinfo);
   drawinfo.points.points:= pointsbefore;
@@ -3469,8 +3539,8 @@ var
  pointsbefore: ppointty;
  originbefore: pointty;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_drawlinesegments(drawinfo);
  end
  else begin
@@ -3480,7 +3550,7 @@ begin
    scaledrawinfopoints(drawinfo,sc,0);
   end
   else begin
-   scaledrawinfopoints(drawinfo,sc,sc div 2);
+   scaledrawinfopoints(drawinfo,sc,sc div 240);
   end;
   gdi_drawlinesegments(drawinfo);
   drawinfo.points.points:= pointsbefore;
@@ -3494,8 +3564,8 @@ var
  pointsbefore: ppointty;
  originbefore: pointty;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_fillpolygon(drawinfo);
  end
  else begin
@@ -3508,7 +3578,7 @@ begin
  end;
 end;
 
-procedure scalerectcall(var drawinfo: drawinfoty; const sc,shift: integer;
+procedure scalerectcall(var drawinfo: drawinfoty; const sc120,shift: integer;
                                     const func: gdifunctionty);
           //rect and arc have the same layout
 var
@@ -3520,8 +3590,8 @@ begin
  originbefore:= drawinfo.origin;
  rect1:= x11devrect(rectbefore^);
  drawinfo.rect.rect:= @rect1;
- drawinfo.origin.x:= originbefore.x * sc + shift;
- drawinfo.origin.y:= originbefore.y * sc + shift;
+ drawinfo.origin.x:= x11mul(originbefore.x,sc120) + shift;
+ drawinfo.origin.y:= x11mul(originbefore.y,sc120) + shift;
  func(drawinfo);
  drawinfo.rect.rect:= rectbefore;
  drawinfo.origin:= originbefore;
@@ -3531,8 +3601,8 @@ procedure sgdi_fillrect(var drawinfo: drawinfoty);
 var
  sc: integer;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_fillrect(drawinfo);
  end
  else begin
@@ -3544,8 +3614,8 @@ procedure sgdi_fillellipse(var drawinfo: drawinfoty);
 var
  sc: integer;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_fillellipse(drawinfo);
  end
  else begin
@@ -3557,8 +3627,8 @@ procedure sgdi_fillarc(var drawinfo: drawinfoty);
 var
  sc: integer;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_fillarc(drawinfo);
  end
  else begin
@@ -3570,8 +3640,8 @@ procedure sgdi_drawarc(var drawinfo: drawinfoty);
 var
  sc: integer;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_drawarc(drawinfo);
  end
  else begin
@@ -3583,8 +3653,8 @@ procedure sgdi_drawellipse(var drawinfo: drawinfoty);
 var
  sc: integer;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_drawellipse(drawinfo);
  end
  else begin
@@ -3599,18 +3669,18 @@ var
  originbefore: pointty;
  pt1: pointty;
 begin
- sc:= gcscale(drawinfo.gc);
- if sc = 1 then begin
+ sc:= gcscale120(drawinfo.gc);
+ if sc = 120 then begin
   gdi_drawstring16(drawinfo);
  end
  else begin
   posbefore:= drawinfo.text16pos.pos;
   originbefore:= drawinfo.origin;
-  pt1.x:= posbefore^.x * sc;
-  pt1.y:= posbefore^.y * sc;
+  pt1.x:= x11mul(posbefore^.x,sc);
+  pt1.y:= x11mul(posbefore^.y,sc);
   drawinfo.text16pos.pos:= @pt1;
-  drawinfo.origin.x:= originbefore.x * sc;
-  drawinfo.origin.y:= originbefore.y * sc;
+  drawinfo.origin.x:= x11mul(originbefore.x,sc);
+  drawinfo.origin.y:= x11mul(originbefore.y,sc);
   gdi_drawstring16(drawinfo);
   drawinfo.text16pos.pos:= posbefore;
   drawinfo.origin:= originbefore;
@@ -3625,9 +3695,9 @@ var
  alignbefore: alignmentsty;
  rect1: rectty;
 begin
- sc:= gcscale(drawinfo.gc);
- if (sc = 1) or
-    (gcscale(tcanvas1(drawinfo.copyarea.source).fdrawinfo.gc) <> 1) then begin
+ sc:= gcscale120(drawinfo.gc);
+ if (sc = 120) or
+    (gcscale120(tcanvas1(drawinfo.copyarea.source).fdrawinfo.gc) <> 120) then begin
   gdi_copyarea(drawinfo);   //todo: window to window
  end
  else begin

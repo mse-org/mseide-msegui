@@ -2602,13 +2602,13 @@ begin
          inc(rectnum);
         end;
         if po2^.mm_width > 0 then begin
-         ppmmwidth:= po3^.width / po2^.mm_width / x11scale; //logical
+         ppmmwidth:= po3^.width / po2^.mm_width * 120 / x11scale120; //logical
         end
         else begin
          ppmmwidth:= 0;
         end;
         if po2^.mm_height > 0 then begin
-         ppmmheight:= po3^.height / po2^.mm_height / x11scale;
+         ppmmheight:= po3^.height / po2^.mm_height * 120 / x11scale120;
         end
         else begin
          ppmmheight:= 0;
@@ -2749,14 +2749,14 @@ begin
  if appmmwidth = 0 then begin
   with defscreen^ do begin
    if mwidth > 0 then begin
-    appmmwidth:= width / mwidth / x11scale;
+    appmmwidth:= width / mwidth * 120 / x11scale120;
    end;
   end;
  end;
  if appmmheight = 0 then begin
   with defscreen^ do begin
    if mheight > 0 then begin
-    appmmheight:= height / mheight / x11scale;
+    appmmheight:= height / mheight * 120 / x11scale120;
    end;
   end;
  end;
@@ -2812,8 +2812,8 @@ var
 begin
  gdi_lock;
  xquerypointer(appdisp,rootid,@ca1,@ca1,@result.x,@result.y,@ca1,@ca1,@ca1);
- result.x:= x11log(result.x);
- result.y:= x11log(result.y);
+ result.x:= x11lognear(result.x);
+ result.y:= x11lognear(result.y);
  gdi_unlock;
 end;
 
@@ -4002,8 +4002,8 @@ begin
   end;
  end;
 {$warnings off}
- aoffset.x:= x11log(offset.x);
- aoffset.y:= x11log(offset.y);
+ aoffset.x:= x11lognear(offset.x);
+ aoffset.y:= x11lognear(offset.y);
  result:= true;
 end;
 {$warnings on}
@@ -4520,10 +4520,10 @@ begin
   if getrootoffset(id,origin) and
      (xgetgeometry(appdisp,id,@int1,@rect.x,@rect.y,@rect.cx,@rect.cy,@int1,@int1) <> 0) then begin
    result:= gue_ok;
-   rect.x:= x11log(rect.x);
-   rect.y:= x11log(rect.y);
-   rect.cx:= x11log(rect.cx);
-   rect.cy:= x11log(rect.cy);
+   rect.x:= x11lognear(rect.x);
+   rect.y:= x11lognear(rect.y);
+   rect.cx:= x11lognear(rect.cx);
+   rect.cy:= x11lognear(rect.cy);
   end;
 
 end;
@@ -4550,8 +4550,8 @@ begin
  with pos do begin
   if xgetgeometry(appdisp,id,@int1,@x,@y,@int1,@int1,@int1,@int1) <> 0 then begin
    result:= gue_ok;
-   x:= x11log(x);
-   y:= x11log(y);
+   x:= x11lognear(x);
+   y:= x11lognear(y);
   end;
  end;
  gdi_unlock;
@@ -6521,7 +6521,7 @@ eventrestart:
   enternotify: begin
    with xev.xcrossing do begin
     result:= tmouseenterevent.create(xwindow,
-                makepoint(x11log(x),x11log(y)),xtoshiftstate(state,key_none,mb_none,false),
+                makepoint(x11lognear(x),x11lognear(y)),xtoshiftstate(state,key_none,mb_none,false),
                  time*1000);
    end;
   end;
@@ -6536,7 +6536,7 @@ eventrestart:
    with xev.xmotion do begin
     lasteventtime:= time;
     result:= tmouseevent.create(xwindow,false,mb_none,mw_none,
-                makepoint(x11log(x),x11log(y)),
+                makepoint(x11lognear(x),x11lognear(y)),
                       xtoshiftstate(state,key_none,mb_none,false),time*1000);
    end;
   end;
@@ -6642,19 +6642,19 @@ eventrestart:
     if button = 4 then begin
      if xev.xtype = buttonpress then begin
       result:= tmouseevent.create(xwindow,false,mb_none,mw_up,
-                makepoint(x11log(x),x11log(y)),shiftstate1,time*1000);
+                makepoint(x11lognear(x),x11lognear(y)),shiftstate1,time*1000);
      end;
     end
     else begin
      if button = 5 then begin
       if xev.xtype = buttonpress then begin
        result:= tmouseevent.create(xwindow,false,mb_none,mw_down,
-                makepoint(x11log(x),x11log(y)),shiftstate1,time*1000);
+                makepoint(x11lognear(x),x11lognear(y)),shiftstate1,time*1000);
       end;
      end
      else begin
       result:= tmouseevent.create(xwindow,xtype = buttonrelease,button1,mw_none,
-                makepoint(x11log(x),x11log(y)),shiftstate1,time*1000);
+                makepoint(x11lognear(x),x11lognear(y)),shiftstate1,time*1000);
      end;
     end;
    end;
@@ -6716,14 +6716,14 @@ eventrestart:
     end
     else begin
      if not application.deinitializing then begin
-      rect1.x:= x11log(x);
-      rect1.y:= x11log(y);
+      rect1.x:= x11lognear(x);
+      rect1.y:= x11lognear(y);
       pt1:= nullpoint;
       if send_event = 0 then begin //from window manager?
        getrootoffset(xwindow,pt1); //no, map to screen origin
       end;
-      rect1.cx:= x11log(width);
-      rect1.cy:= x11log(height);
+      rect1.cx:= x11lognear(width);
+      rect1.cy:= x11lognear(height);
     {$ifdef mse_debugconfigure}
       debugwindow('*conf winrect:'+
                       inttostr(pt1.x)+' '+inttostr(pt1.y)+'|'+
@@ -6982,38 +6982,47 @@ const
                         //drawing code is finished
 
 procedure initx11scale;
-          //MSEX11SCALE: 1 = off, 2..4 = forced, otherwise Xft.dpi/96 rounded up
+          //MSEX11SCALE: 1 = off, 2..4 = forced integer,
+          //             1.25, 150%, 225% etc. = forced fractional (100..400%),
+          //otherwise Xft.dpi/96 (fractional, 1/120 steps)
 var
  str1: string;
  po1: pchar;
+ f1: flo64;
  i1: integer;
- dpi: flo64;
 begin
- x11scale:= 1;
+ setx11scale120(120);
  str1:= getenvironmentvariable('MSEX11SCALE');
  if str1 <> '' then begin
-  i1:= strtointdef(str1,1);
-  if i1 < 1 then begin
-   i1:= 1;
+  if str1[length(str1)] = '%' then begin
+   setlength(str1,length(str1)-1);
+   f1:= strtofloatdef(trim(str1),100) / 100;
+  end
+  else begin
+   f1:= strtofloatdef(trim(str1),1);
   end;
-  if i1 > 4 then begin
-   i1:= 4;
+  i1:= round(f1*120);
+  if i1 < 120 then begin
+   i1:= 120;
   end;
-  x11scale:= i1;
+  if i1 > 480 then begin
+   i1:= 480;
+  end;
+  setx11scale120(i1);
  end
  else begin
   if x11autoscale then begin
    po1:= xgetdefaultmse(appdisp,'Xft','dpi');
    if po1 <> nil then begin
-    dpi:= strtofloatdef(string(po1),96);
-    i1:= trunc(dpi / 96 + 0.95);   //rounded up
-    if i1 < 1 then begin
-     i1:= 1;
+    f1:= strtofloatdef(string(po1),96);
+    i1:= round(f1 / 96 * 120);
+    if i1 < 120 then begin
+     i1:= 120;
     end;
-    if i1 > 4 then begin
-     i1:= 4;
+    if i1 > 480 then begin
+     i1:= 480;
     end;
-    x11scale:= i1;
+    setx11scale120(i1);
    end;
   end;
  end;
