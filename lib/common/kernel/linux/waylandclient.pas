@@ -27,7 +27,8 @@ interface
 
 uses
  ctypes,BaseUnix,sysutils,msesoftsurface,waylandbase,waylandcore,
- waylandxdgshell,waylandviewporter,waylandfractionalscale,xkbcommon;
+ waylandxdgshell,waylandviewporter,waylandfractionalscale,waylandxdgoutput,
+ xkbcommon;
 
 type
  twlwindowkind = (wlk_toplevel,wlk_popup,wlk_tooltip);
@@ -213,6 +214,8 @@ implementation
 var
  display,registry,compositor,shm,wmbase,seat,output: pointer;
  viewporter,fracmgr: pointer;   //wp_viewporter, wp_fractional_scale_manager_v1
+ xdgoutmgr,xdgout: pointer;     //zxdg_output_manager_v1, zxdg_output_v1
+ logw,logh: integer;            //logical size of the output, 0 = unknown
  outscale: integer = 1;         //integer scale of the output
  fracscale: integer;            //last preferred_scale of the compositor, 0 = none
  wlpointer,wlkeyboard: pointer;
@@ -249,7 +252,8 @@ var
  ol: twl_output_listener;
  bl: twl_buffer_listener;
  fsl: twp_fractional_scale_v1_listener;
- 
+ xol: tzxdg_output_v1_listener;
+  
 function memfd_create(name: pchar; flags: cuint): cint; cdecl;
                                  external 'c' name 'memfd_create';
 
@@ -2562,10 +2566,26 @@ begin
  end;
 end;
 
+procedure onxdglogicalsize(data: pointer; xo: pointer;
+                                          w,h: cint32); cdecl;
+begin
+ logw:= w;
+ logh:= h;
+ if wlc_debug then begin
+  writeln('logical output size ',w,'x',h);
+  flush(system.output);
+ end;
+end;
+
 procedure wlc_screensize(out w,h: integer);
 var
  s: integer;
 begin
+ if (logw > 0) and (logh > 0) then begin   //xdg-output: exact, also fractional
+  w:= logw;
+  h:= logh;
+  exit;
+ end;
  s:= globalscale120;
  w:= (screenw * 120) div s;          //logical size, like the windows
  h:= (screenh * 120) div s;
@@ -2574,6 +2594,8 @@ begin
   h:= 768;
  end;
 end;
+
+
 
 //registry
 
@@ -2589,6 +2611,9 @@ begin
  if s = 'wp_fractional_scale_manager_v1' then begin
   fracmgr:= wl_registry_bind(reg,name,
                             @wp_fractional_scale_manager_v1_interface,1);
+ end;
+ if s = 'zxdg_output_manager_v1' then begin
+  xdgoutmgr:= wl_registry_bind(reg,name,@zxdg_output_manager_v1_interface,1);
  end;
  if s = 'wl_data_device_manager' then begin
   if version > 3 then begin
@@ -2677,6 +2702,12 @@ begin
   ol.mode:= @onoutputmode;
   ol.scale:= @onoutputscale;
   wl_output_add_listener(output,@ol,nil);
+  if xdgoutmgr <> nil then begin       //logical size of the output
+   zxdg_output_v1_noop_listener(xol);
+   xol.logical_size:= @onxdglogicalsize;
+   xdgout:= zxdg_output_manager_v1_get_xdg_output(xdgoutmgr,output);
+   zxdg_output_v1_add_listener(xdgout,@xol,nil);
+  end;
  end;
  if seat <> nil then begin
   wl_seat_noop_listener(sl);

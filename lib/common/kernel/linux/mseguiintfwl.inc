@@ -2698,6 +2698,7 @@ begin
  SetExceptionMask([exInvalidOp,exDenormalized,exZeroDivide,exOverflow,
                                                      exUnderflow,exPrecision]);
  sdldebug:= getenvironmentvariable('MSEWLDEBUG') <> '';
+ wlc_debug:= sdldebug;      //before wlc_connect: debug output of its events
  guisoftbackend:= true;     //behaviour of the soft backends
  flushgdi:= true;
  result:= gue_error;
