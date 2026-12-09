@@ -80,12 +80,12 @@ jobs:
           if ! command -v fpc &> /dev/null; then apt-get update && apt-get install -y fpc; fi
           fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
 
-    - name: Cache AArch64 OS Container Environment
+       - name: Cache AArch64 OS Container Environment
       if: matrix.target == 'linux-rpi-aarch64'
       uses: actions/cache@v6
       with:
         path: ~/.run-on-arch-cache
-        key: run-on-arch-cache-aarch64-v1
+        key: run-on-arch-cache-aarch64-v2
 
     - name: Build on Linux RPi AArch64
       if: matrix.target == 'linux-rpi-aarch64'
@@ -95,9 +95,14 @@ jobs:
         distro: ubuntu_latest
         githubToken: ${{ github.token }}
         run: |
-          if ! command -v fpc &> /dev/null; then apt-get update && apt-get install -y fpc; fi
+          if ! command -v fpc &> /dev/null; then
+            # arm64 packages are on ports.ubuntu.com, not security.ubuntu.com
+            sed -i 's|http://security.ubuntu.com/ubuntu|http://ports.ubuntu.com/ubuntu-ports|g' /etc/apt/sources.list 2>/dev/null || true
+            sed -i 's|http://security.ubuntu.com/ubuntu|http://ports.ubuntu.com/ubuntu-ports|g' /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+            apt-get update
+            apt-get install -y --fix-missing fpc || (apt-get update && apt-get install -y --fix-missing fpc)
+          fi
           fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
-
     # ==========================================
     # 3. WINDOWS HOST BUILD STEPS
     # ==========================================
