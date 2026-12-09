@@ -11,6 +11,8 @@ unit msesys;
 
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 {$R-}{$Q-}
+{$include ../kernel/sdl/msesdl.inc}
+
 interface
 uses
  {$ifdef mswindows}windows,{$endif}mseerr,msetypes,msestrings,msesystypes,
@@ -249,7 +251,10 @@ var
 procedure initcommandlineargs;
 begin
  if commandlineargs = nil then begin
+{$if defined(usesdl) and defined(windows)}
+{$else}
   commandlineargs:= sys_getcommandlinearguments;
+{$endif}  
  end;
 end;
 

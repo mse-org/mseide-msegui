@@ -724,11 +724,15 @@ end;
 function gui_getpointerpos: pointty;
 begin
  windows.getcursorpos(tpoint(result));
+ result:= winlogpoint(result);
 end;
 
 function gui_setpointerpos(const pos: pointty): guierrorty;
+var
+ pt1: pointty;
 begin
- if windows.SetCursorPos(pos.x,pos.y) then begin
+ pt1:= windevpoint(pos);
+ if windows.SetCursorPos(pt1.x,pt1.y) then begin
   result:= gue_ok;
  end
  else begin
@@ -742,7 +746,7 @@ var
 begin
  result:= gue_mousepos;
  if windows.getcursorpos(po1) then begin
-  if windows.setcursorpos(po1.x+dist.x,po1.y+dist.y) then begin
+  if windows.setcursorpos(po1.x+windev(dist.x),po1.y+windev(dist.y)) then begin
    result:= gue_ok;
   end;
  end;
@@ -1094,7 +1098,7 @@ var
 begin
  result:= gue_error;
  dc:= getdc(id);
- pixel:= windows.getpixel(dc,pos.x,pos.y);
+ pixel:= windows.getpixel(dc,windev(pos.x),windev(pos.y));
  releasedc(id,dc);
  if pixel <> clr_invalid then begin
   result:= gue_ok;
@@ -1842,15 +1846,29 @@ begin
  end;
 end;
 
-function winmousepostopoint(pos: longword): pointty;
+function winmousepostodevpoint(pos: longword): pointty;
+                  //device pixels
 begin
  result.x:= smallint(loword(pos));
  result.y:= smallint(hiword(pos));
 end;
 
-function pointtowinmousepos(pos: pointty): longword;
+function devpointtowinmousepos(pos: pointty): longword;
+                  //device pixels
 begin
  result:= word(pos.x) + (word(pos.y) shl 16);
+end;
+
+function winmousepostopoint(pos: longword): pointty;
+                  //device -> logical pixels
+begin
+ result:= winlogpoint(winmousepostodevpoint(pos));
+end;
+
+function pointtowinmousepos(pos: pointty): longword;
+                  //logical -> device pixels
+begin
+ result:= devpointtowinmousepos(windevpoint(pos));
 end;
 
 function winkeytokey(key: longword; lparam: longword;
@@ -2041,7 +2059,7 @@ begin
    end
    else begin
     if windows.screentoclient(mousewindow,po1) then begin
-     checkmousewindow(mousewindow,pointty(po1));
+     checkmousewindow(mousewindow,winlogpoint(pointty(po1)));
     end;
    end;
   end;
@@ -2068,8 +2086,8 @@ begin
  killmouseidletimer(true);
  if (window <> 0) then begin
   windows.getclientrect(window,rect1);
-  if (pos.x < 0) or (pos.x >= rect1.Right) or (pos.y < 0) or
-            (pos.y > rect1.Bottom) then begin
+  if (pos.x < 0) or (pos.x >= winlog(rect1.Right)) or (pos.y < 0) or
+            (pos.y > winlog(rect1.Bottom)) then begin
    window:= 0;
   end
  end;
@@ -2094,7 +2112,7 @@ function gui_movewindowrect(id: winidty; const dist: pointty;
 var
  rect1,rect2: rectty;
 begin
- rect1:= rect;
+ rect1:= windevrectedge(rect);
  recttowinrect(rect1);
  if iswin95 then begin
   rect2.x:= -32000;      //trect
@@ -2109,9 +2127,11 @@ begin
   rect2.cy:= 100000;
  end;
  {$ifdef FPC}
- winscrollwindowex(id,dist.x,dist.y,@rect1,@rect2,0,nil,sw_invalidate);
+ winscrollwindowex(id,windev(dist.x),windev(dist.y),@rect1,@rect2,0,nil,
+                                                              sw_invalidate);
  {$else}
- scrollwindowex(id,dist.x,dist.y,@rect1,@rect2,0,nil,sw_invalidate);
+ scrollwindowex(id,windev(dist.x),windev(dist.y),@rect1,@rect2,0,nil,
+                                                              sw_invalidate);
  {$endif}
  result:= gue_ok;
 end;
@@ -2131,8 +2151,8 @@ begin
  end;
 end;
 
-function getclientrect(hwnd: hwnd; windowrect: prectty = nil): rectty;
-                     //screen origin
+function getclientrectdev(hwnd: hwnd; windowrect: prectty = nil): rectty;
+                     //screen origin, device pixels
 var
  rect1,rect2: trect;
  frame: framety;
@@ -2161,6 +2181,12 @@ begin
  else begin
   result:= nullrect;
  end;
+end;
+
+function getclientrect(hwnd: hwnd): rectty;
+                     //screen origin, logical pixels
+begin
+ result:= winlogrect(getclientrectdev(hwnd));
 end;
 
 procedure getwindowrectpa(id: winidty; out rect: rectty; out origin: pointty);
@@ -2193,8 +2219,8 @@ var
 begin
  result:= gue_error;
  if windows.GetWindowRect(id,rect1) then begin
-  pos.x:= rect1.left;
-  pos.y:= rect1.top;
+  pos.x:= winlog(rect1.left);
+  pos.y:= winlog(rect1.top);
   result:= gue_ok;
  end;
 end;
@@ -2233,7 +2259,7 @@ begin
  if windows.getwindowrect(id,rect1) then begin
   if windows.GetclientRect(id,rect2) then begin
    getframe(rect1,rect2,frame);
-   arect:= inflaterect(rect,frame);
+   arect:= inflaterect(windevrect(rect),frame);
  {$ifdef mse_debugconfigure}
    debugwindow('*reposwindow rect x:'+inttostr(rect.x)+' y:'+inttostr(rect.y)+
                      ' cx:'+inttostr(rect.cx)+' cy:'+inttostr(rect.cy)+' ',id);
@@ -2264,6 +2290,7 @@ function gui_getdecoratedwindowrect(id: winidty; out arect: rectty): guierrorty;
 begin
  if windows.getwindowrect(id,trect(arect)) then begin
   winrecttorect(arect);
+  arect:= winlogrect(arect);
   result:= gue_ok;
  end
  else begin
@@ -2273,12 +2300,13 @@ end;
 
 function gui_setdecoratedwindowrect(id: winidty; const rect: rectty;
                                     out clientrect: rectty): guierrorty;
-//var
-// rect1: rectty;
+var
+ rect1: rectty;
 begin
  result:= gue_resizewindow;
  clientrect:= rect;
- if windows.SetWindowPos(id,0,rect.x,rect.y,rect.cx,rect.cy,
+ rect1:= windevrect(rect);
+ if windows.SetWindowPos(id,0,rect1.x,rect1.y,rect1.cx,rect1.cy,
                swp_nozorder or swp_noactivate) then begin
   clientrect:= getclientrect(id);
   result:= gue_ok;
@@ -2286,9 +2314,12 @@ begin
 end;
 
 function gui_setembeddedwindowrect(id: winidty; const rect: rectty): guierrorty;
+var
+ rect1: rectty;
 begin
  result:= gue_resizewindow;
- if windows.SetWindowPos(id,0,rect.x,rect.y,rect.cx,rect.cy,
+ rect1:= windevrect(rect);
+ if windows.SetWindowPos(id,0,rect1.x,rect1.y,rect1.cx,rect1.cy,
                swp_nozorder or swp_noactivate) then begin
   result:= gue_ok;
  end
@@ -2349,6 +2380,107 @@ begin
  escapepressed:= false;
 end;
 
+type
+ winscaleinfoty = record
+  id: winidty;
+  rect: rectty;       //logical pixels, screen origin, parent origin if child
+  repos: boolean;
+ end;
+
+procedure winapplyscale(const adpi: integer; const ahwnd: hwnd = 0;
+                                          const suggested: windows.prect = nil);
+                //new system scale at runtime: all windows keep their logical
+                //size, device size and position are recalculated, ahwnd is
+                //placed in the rectangle suggested by windows
+var
+ ar1: array of winscaleinfoty;
+ count1,int1: integer;
+ win1: twindow;
+ id1: winidty;
+ pt1: pointty;
+ child1: boolean;
+begin
+ if (adpi < 96) or (adpi > 96*8) or (adpi = winscale) then begin
+  exit;
+ end;
+ setlength(ar1,application.windowcount);
+ count1:= 0;
+ for int1:= 0 to application.windowcount-1 do begin
+  win1:= application.windows[int1];
+  if win1.haswinid then begin
+   id1:= win1.winid;
+   if windows.iswindow(id1) then begin
+    with ar1[count1] do begin
+     id:= id1;
+     child1:= getwindowlong(id1,gwl_style) and ws_child <> 0;
+     repos:= gui_getwindowsize(id1) = wsi_normal;
+     if child1 then begin
+      getwindowrectpa(id1,rect,pt1);   //parent origin
+     end
+     else begin
+      rect:= getclientrect(id1);
+     end;
+    end;
+    inc(count1);
+   end;
+  end;
+ end;
+ setwinscale(adpi);
+ for int1:= 0 to count1-1 do begin
+  with ar1[int1] do begin
+   if repos then begin
+    if (id = ahwnd) and (suggested <> nil) then begin
+     windows.setwindowpos(id,0,suggested^.left,suggested^.top,
+                    suggested^.right-suggested^.left,
+                    suggested^.bottom-suggested^.top,
+                    swp_nozorder or swp_noactivate);
+    end
+    else begin
+     gui_reposwindow(id,rect);
+    end;
+   end;
+  end;
+ end;
+ for int1:= 0 to count1-1 do begin
+  windows.invalidaterect(ar1[int1].id,nil,false);
+ end;
+end;
+
+function nextdebugscale: integer;
+const
+ debugscales: array[0..3] of integer = (96,120,144,192);
+var
+ int1: integer;
+begin
+ result:= debugscales[0];
+ for int1:= 0 to high(debugscales)-1 do begin
+  if winscale = debugscales[int1] then begin
+   result:= debugscales[int1+1];
+   break;
+  end;
+ end;
+end;
+
+const
+ mse_wm_dpichanged = $02E0;
+
+procedure debugdpichanged(const ahwnd: hwnd);
+                  //test of the WM_DPICHANGED handler without second monitor
+var
+ dpi1: integer;
+ rect1: trect;
+begin
+ dpi1:= nextdebugscale;
+ if windows.getwindowrect(ahwnd,rect1) then begin
+  rect1.right:= rect1.left + ((rect1.right-rect1.left)*dpi1) div winscale;
+  rect1.bottom:= rect1.top + ((rect1.bottom-rect1.top)*dpi1) div winscale;
+  windows.sendmessage(ahwnd,mse_wm_dpichanged,
+                      wparam(dpi1 or (dpi1 shl 16)),lparam(ptruint(@rect1)));
+ end;
+end;
+
+
+
 function WindowProc(ahWnd: HWND; Msg: UINT; wParam: WPARAM; lParam: LPARAM): LRESULT; stdcall;
 
  function checkbutton(const amessage: UINT): mousebuttonty;
@@ -2385,6 +2517,7 @@ function WindowProc(ahWnd: HWND; Msg: UINT; wParam: WPARAM; lParam: LPARAM): LRE
   end;
 
   windows.getcursorpos(tpoint(pt1));
+  pt1:= winlogpoint(pt1);
   gui_getwindowrect(ahwnd,rect1);
  {$ifdef mse_debugconfigure}
   debugwindow('*inittraycallback ',ahwnd);
@@ -2473,6 +2606,19 @@ begin
                                     charbuffer,timestamp));
    charbuffer:= '';
   end;
+
+     mse_wm_dpichanged: begin
+   if sdldebug then begin
+    debugwriteln('WM_DPICHANGED dpi:'+inttostr(loword(wparam))+
+                       ' hwnd:'+inttostr(ahwnd));
+   end;
+   if getwindowlong(ahwnd,gwl_style) and ws_child = 0 then begin
+    winapplyscale(loword(wparam),ahwnd,windows.prect(lparam));
+    result:= 0;
+    exit;
+   end;
+  end;
+
   wm_close: begin
    if ahwnd = applicationwindow then begin
     eventlist.add(tmseevent.create(ek_terminate));
@@ -2544,6 +2690,7 @@ begin
   wm_paint: begin
    if getupdaterect(ahwnd,trect(rect1),false) then begin
     winrecttorect(rect1);
+    rect1:= winlogrectout(rect1); //device -> logical
     eventlist.add(twindowrectevent.create(ek_expose,ahwnd,rect1,nullpoint));
 //    exit;
    end;
@@ -2557,10 +2704,10 @@ begin
   wm_sizing: begin
    rect1:= rectty(prect(lparam)^);
    winrecttorect(rect1);
-   rect2:= getclientrect(ahwnd,@rect1);
+   rect2:= winlogrect(getclientrectdev(ahwnd,@rect1));
    rect3:= rect2;
    application.checkwindowrect(ahwnd,rect2);
-   size1:= subsize(rect3.size,rect2.size);
+   size1:= windevsize(subsize(rect3.size,rect2.size));
    if (wparam = wmsz_topleft) or (wparam = wmsz_left) or
                            (wparam = wmsz_bottomleft) then begin
     inc(rect1.x,size1.cx);
@@ -2642,12 +2789,24 @@ begin
    result:= 0;
    exit;
   end;
+
   wm_keydown,wm_syskeydown: begin
    shiftstate:= winkeystatetoshiftstate(lparam);
    if lparam and $40000000 <> 0 then begin
     include(shiftstate,ss_repeat);
    end;
    key1:= winkeytokey(wparam,lparam,shiftstate);
+   if sdldebug then begin       //test of the runtime scale change
+    if (ss_ctrl in shiftstate) and (ss_shift in shiftstate) then begin
+     if key1 = key_f11 then begin
+      winapplyscale(nextdebugscale);
+     end;
+     if key1 = key_f12 then begin
+      debugdpichanged(ahwnd);
+     end;
+    end;
+   end;
+
    if key1 = key_escape then begin
     escapepressed:= true;
    end;
@@ -2658,6 +2817,7 @@ begin
     goto nodefwindowproclab; //no windows menu activation
    end;
   end;
+
   wm_keyup,wm_syskeyup: begin
    shiftstate:= winkeystatetoshiftstate(lparam);
    key1:= winkeytokey(wparam,lparam,shiftstate);
@@ -2675,8 +2835,8 @@ begin
     fillchar(imminfo,sizeof(imminfo),0);
     with imminfo,application do begin
      dwstyle:= cfs_point;
-     ptcurrentpos.x:= caret.pos.x + caret.origin.x;
-     ptcurrentpos.y:= caret.pos.y + caret.origin.y{ + caret.size.cy};
+     ptcurrentpos.x:= windev(caret.pos.x + caret.origin.x);
+     ptcurrentpos.y:= windev(caret.pos.y + caret.origin.y{ + caret.size.cy});
 //     ptcurrentpos.x:= caret.pos.x + activewidget.rootpos.x;
 //     ptcurrentpos.y:= activewidget.rootpos.y + activewidget.bounds_cy;
      immsetcompositionwindow(imc,@imminfo);
@@ -2721,11 +2881,11 @@ begin
   wm_lbuttonup,wm_mbuttonup,wm_rbuttonup,
   wm_mousewheel: begin
    getwindowrect(ahwnd,rect1);
-   rect2:= getclientrect(parent);
+   rect2:= getclientrectdev(parent);       //device pixels
    pt1.x:= rect1.left - rect2.x;
    pt1.y:= rect1.top - rect2.y;
-   pt1:= addpoint(winmousepostopoint(lparam),pt1);
-   result:= windowproc(parent,msg,wparam,pointtowinmousepos(pt1));
+   pt1:= addpoint(winmousepostodevpoint(lparam),pt1);
+   result:= windowproc(parent,msg,wparam,devpointtowinmousepos(pt1));
    exit;
   end;
  end;
@@ -2924,7 +3084,7 @@ end;
 
 function gui_windowatpos(const pos: pointty): winidty;
 begin
- result:= windowfrompoint(tpoint(pos));
+ result:= windowfrompoint(tpoint(windevpoint(pos)));
 end;
 
 function gui_setsizeconstraints(id: winidty; const min,max: sizety): guierrorty;
@@ -2950,26 +3110,26 @@ var
 // shapebmp: tmaskedbitmap;
  //rgn, rectrgn: HRGN;
  y, startx: integer;
- 
+
 begin
  fillchar(awindow,sizeof(awindow),0);
  with awindow,win32windowty(awindow.platformdata).d,options do begin
   ownerwindow:= applicationwindow;
   windowstyleex:= 0;
- 
+
   if wo_popup in options then begin //does not work in win2000
    windowstyleex:= windowstyleex or ws_ex_noactivate;
   end;
-  
-  if wo_onalldesktops in options then begin 
+
+  if wo_onalldesktops in options then begin
    windowstyleex:= windowstyleex or WS_EX_TOOLWINDOW ;
   end;
-  
+
   // Thanks to Alexander.
  if wo_alwaysontop in options then begin
   windowstyleex:= windowstyleex or WS_EX_TOPMOST;
  end;
- 
+
   if wo_notaskbar in options then begin
    showwindow(applicationwindow,sw_hide);
   end;
@@ -3002,7 +3162,7 @@ begin
    rect1.cy:= integer(cw_usedefault);
   end
   else begin
-   rect1:= rect;
+   rect1:= windevrect(rect); //device pixels
   end;
   windowstyle:= windowstyle or ws_clipchildren;
   if (transientfor <> 0) or (options * [wo_popup,wo_message,wo_notaskbar] <> []) then begin
@@ -3031,13 +3191,13 @@ begin
    end;
    id:= windows.CreateWindowex(windowstyleex,pchar(classname),nil,
          windowstyle,rect1.x,rect1.y,rect1.cx,rect1.cy,ca2,0,hinstance,nil);
-  
+
    if setgroup and (groupleader = 0) or (wo_groupleader in options) then begin
     groupleaderwindow:= id;
    end;
   end;
-    
-  
+
+
   if id = 0 then begin
    result:= gue_createwindow;
   end
@@ -3068,18 +3228,18 @@ begin
        end else
        begin
        region := CreateRectRgn(0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateRectRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y);
              CombineRgn(region, region, region2, RGN_OR);
             end;
@@ -3088,7 +3248,7 @@ begin
     DeleteObject(region2);
     DeleteObject(region);
    end else
-   
+
    {
    if wo_transparentbackgroundellipse in options then
   begin
@@ -3099,18 +3259,18 @@ begin
        end else
        begin
        region := CreateRectRgn(0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateEllipticRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y);
              CombineRgn(region, region, region2, RGN_OR);
             end;
@@ -3124,16 +3284,16 @@ if (wo_customshape in options)
 then
 begin
     region := CreateRectRgn(0, 0, 0, 0);
-    
+
      mse_shapebmp.options := [bmo_graymask];
-     mse_shapebmp.mask.size := mse_shapebmp.size;  
-    
+     mse_shapebmp.mask.size := mse_shapebmp.size;
+
     for y := 0 to mse_shapebmp.size.cy - 1 do
     begin
       x := 0;
       while x < mse_shapebmp.size.cx do
       begin
-        if (mse_shapebmp.pixels[x, y] and $FFFFFF) > $7F7F7F then 
+        if (mse_shapebmp.pixels[x, y] and $FFFFFF) > $7F7F7F then
         begin
           Inc(x);
           Continue;
@@ -3143,7 +3303,7 @@ begin
         // Collect everything that is "dark"
         while (x < mse_shapebmp.size.cx) and ((mse_shapebmp.pixels[x, y] and $FFFFFF) <= $7F7F7F) do
           Inc(x);
- 
+
         region2 := CreateRectRgn(startx, y, x, y + 1);
         CombineRgn(region, region, region2, RGN_OR);
         DeleteObject(region2);
@@ -3154,7 +3314,7 @@ begin
     SetWindowRgn(id, region, True);
 
 end else
- 
+
    if wo_transparentbackgroundround in options then
    begin
     if length(mse_formchild) = 0 then
@@ -3163,18 +3323,18 @@ end else
        end else
        begin
        region := CreateRoundRectRgn(0, 0, 0, 0, 0, 0);
-        
+
        deco_y := GetSystemMetrics(SM_CYFRAME)+
                 GetSystemMetrics(SM_CYCAPTION);
-                
+
        deco_x := GetSystemMetrics(SM_CXFRAME);
-    
+
        application.processmessages;
-      
+
         for x := 0 to length(mse_formchild) - 1 do
            begin
              region2 := CreateRoundRectRgn(mse_formchild[x].left + deco_x,mse_formchild[x].top + deco_y,
-                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x, 
+                                      mse_formchild[x].left + mse_formchild[x].Width + deco_x,
                                       mse_formchild[x].top + mse_formchild[x].height + deco_y,
                                       mse_radiuscorner, mse_radiuscorner);
              CombineRgn(region, region, region2, RGN_OR);
@@ -3184,7 +3344,7 @@ end else
     DeleteObject(region2);
     DeleteObject(region);
    end;
-    
+
    if not (pos = wp_default) and (parent = 0) then begin
     result:= gui_reposwindow(id,rect);
    end
@@ -3230,7 +3390,8 @@ begin
    end;
   end
   else begin
-   if setwindowpos(child,0,pos.x,pos.y,0,0,swp_nosize or swp_nozorder or
+   if setwindowpos(child,0,windev(pos.x),windev(pos.y),0,0,
+                               swp_nosize or swp_nozorder or
                                swp_noownerzorder or swp_noactivate) then begin
     result:= gue_ok;
    end;
@@ -3298,6 +3459,7 @@ begin
   result:= rectty(info.rcmonitor);
   winrecttorect(result);
  end;
+ result:= winlogrect(result);
 end;
 
 function gui_getworkarea(id: winidty): rectty;
@@ -3310,6 +3472,7 @@ begin
                                                        @info) then begin
   result:= rectty(info.rcwork);
   winrecttorect(result);
+  result:= winlogrect(result);
  end
  else begin
   result:= nullrect;
@@ -3325,8 +3488,9 @@ begin
  appmmheight:= 0;
  dc:= getdc(id);
  if dc <> 0 then begin
-  appmmwidth:= getdevicecaps(dc,logpixelsx) / 25.4;
-  appmmheight:= getdevicecaps(dc,logpixelsy) / 25.4;
+  appmmwidth:= (getdevicecaps(dc,logpixelsx)*96/winscale) / 25.4;
+  appmmheight:= (getdevicecaps(dc,logpixelsy)*96/winscale) / 25.4;
+                  //logical pixels
   releasedc(id,dc);
  end;
 end;
@@ -3541,6 +3705,111 @@ begin
  result:= gue_ok; //dummy
 end;
 
+procedure initwindpi;
+          //MSEgui works in logical pixels (1/96 inch), the windows api in
+          //device pixels. The process is made system dpi aware and the
+          //system dpi is the scale. Environment variable MSEWINSCALE:
+          //1 = off (windows scales the windows, blurry), 2..8 = scale factor,
+          //>= 100 = percent (150 = 144 dpi).
+          //MSEWINPERMONITOR=1: per monitor awareness, the scale follows
+          //WM_DPICHANGED.
+type
+ setprocessdpiawarenesscontextty = function(value: ptrint): longbool; stdcall;
+ setprocessdpiawarenessty = function(value: integer): hresult; stdcall;
+ setprocessdpiawarety = function: longbool; stdcall;
+ getdpiforsystemty = function: uint; stdcall;
+var
+ mod1,mod2: hmodule;
+ po1: pointer;
+ int1,dpi1,aware1: integer;
+ bo1,permonitor: boolean;
+ dc1: hdc;
+ level: string;
+begin
+ initwinscale(96);
+ int1:= strtointdef(sysutils.getenvironmentvariable('MSEWINSCALE'),0);
+ if int1 = 1 then begin
+  exit;
+ end;
+ permonitor:= sysutils.getenvironmentvariable('MSEWINPERMONITOR') = '1';
+ level:= 'none';                  //none = failed or already set by manifest
+ mod1:= windows.getmodulehandlea('user32.dll');
+ bo1:= false;
+ po1:= windows.getprocaddress(mod1,'SetProcessDpiAwarenessContext');
+ if po1 <> nil then begin
+  if permonitor then begin
+   if setprocessdpiawarenesscontextty(po1)(-4) then begin //per monitor v2
+    bo1:= true;
+    level:= 'permonitorv2';
+   end;
+  end;
+  if not bo1 then begin
+   if setprocessdpiawarenesscontextty(po1)(-2) then begin //system aware
+    bo1:= true;
+    level:= 'system(context)';
+   end;
+  end;
+ end;
+ if not bo1 then begin
+  mod2:= windows.loadlibrarya('shcore.dll');
+  if mod2 <> 0 then begin
+   po1:= windows.getprocaddress(mod2,'SetProcessDpiAwareness');
+   if po1 <> nil then begin
+    if permonitor then begin
+     aware1:= 2;                       //per monitor
+    end
+    else begin
+     aware1:= 1;                       //system aware
+    end;
+    if setprocessdpiawarenessty(po1)(aware1) = 0 then begin
+     bo1:= true;
+     if aware1 = 2 then begin
+      level:= 'permonitorv1';
+     end
+     else begin
+      level:= 'system(shcore)';
+     end;
+    end;
+   end;
+  end;
+ end;
+ if not bo1 then begin
+  po1:= windows.getprocaddress(mod1,'SetProcessDPIAware');
+  if po1 <> nil then begin
+   if setprocessdpiawarety(po1)() then begin
+    bo1:= true;
+    level:= 'system(setprocessdpiaware)';
+   end;
+  end;
+ end;
+         //if the awareness is already set by a manifest the calls fail,
+         //the actual dpi is used in any case
+ dpi1:= 0;
+ po1:= windows.getprocaddress(mod1,'GetDpiForSystem');
+ if po1 <> nil then begin
+  dpi1:= getdpiforsystemty(po1)();
+ end;
+ if dpi1 = 0 then begin
+  dc1:= getdc(0);
+  dpi1:= getdevicecaps(dc1,logpixelsx);
+  releasedc(0,dc1);
+ end;
+ if int1 >= 2 then begin
+  if int1 <= 8 then begin
+   dpi1:= int1 * 96;
+  end
+  else begin
+   dpi1:= (int1 * 96) div 100;
+  end;
+ end;
+ initwinscale(dpi1);
+ if sdldebug then begin
+  debugwriteln('WINSCALE dpi:'+inttostr(winscale)+' aware:'+
+                inttostr(ord(bo1))+' permonitor:'+inttostr(ord(permonitor))+
+                ' level:'+level);
+ end;
+end;
+
 function gui_init: guierrorty;
 const
 // classstyle = cs_owndc; //not possible with layered windows
@@ -3562,6 +3831,7 @@ begin
  eventlist:= tobjectqueue.create(true);
  desktopwindow:= getdesktopwindow;
 
+ initwindpi;
  msegdi32gdi.init;
 
  fillchar(classinfoa,sizeof(classinfoa),0);

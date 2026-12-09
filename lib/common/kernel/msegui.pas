@@ -17,6 +17,8 @@ unit msegui;
  {$define mse_with_ifi}
 {$endif}
 
+{$include ../kernel/sdl/msesdl.inc}
+
 interface
 {$ifndef mse_allwarnings}
  {$if fpc_fullversion >= 030100}
@@ -29,7 +31,7 @@ interface
 
 {$if defined(BGRABITMAP_USE_MSEGUI)}
  {$define class_bridge}
-{$endif} 
+{$endif}
 
 uses
  classes,mclasses,sysutils,msegraphics,msetypes,mseact,
@@ -2606,7 +2608,9 @@ type
    fcontainer: winidty;
    fownerwidget: twidget;
    fcanvas: tcanvas;
-   fasynccanvas: tcanvas;
+   {$ifndef use_singlecanvas}
+   fasynccanvas: tcanvas;      //nil if guisoftbackend
+   {$endif}
    fmodalresult: modalresultty;
    fupdateregion: gdiregionty;
    procedure setasynccanvas(const acanvas: tcanvas);
@@ -10715,7 +10719,9 @@ begin
    end;
    canvas.target:= obj1;
   end;
-  canvas.restore(saveindex);
+
+ canvas.restore(saveindex);
+
   if bo1 then begin
    face1:= getactface;
    if (face1 <> nil) and (fao_alphafadenochildren in face1.fi.options) then begin
@@ -14589,16 +14595,33 @@ begin
  end;
 end;
 
+
 function twidget.getcanvas(aorigin: originty = org_client): tcanvas;
 begin
  with tcanvas1(window.fcanvas) do begin
   fstate:= fstate - changedmask; //state invalid
  end;
- result:= fwindow.fasynccanvas;
+ {$ifndef use_singlecanvas}
+ if guisoftbackend then begin
+  result:= fwindow.fcanvas;
+ end
+ else begin
+  result:= fwindow.fasynccanvas;
+ end;
+ {$else}
+ result:= fwindow.fcanvas;
+ {$endif}
  with result do begin
   if active then begin
-   reset;
-   save;
+   if guisoftbackend then begin
+    // no separate async canvas: result is the window canvas, which may be
+    // in the middle of a paint. Do not reset it, only push a state.
+    save;
+   end
+   else begin
+    reset;
+    save;
+   end;
   end;
   font:= getfont;
   origin:= rootpos;
@@ -14620,7 +14643,9 @@ begin
    end;
   end;
  end;
+
 end;
+
 
 procedure twidget.updatewindowinfo(var info: windowinfoty);
 begin
@@ -15255,7 +15280,7 @@ begin
  until widget1 = nil;
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  result:= twidgetfontempty(stockobjects.fonts[stf_empty]);
  {$pop}
 {$warnings on}
@@ -15981,17 +16006,24 @@ begin
  fownerwidget:= aowner;
  fownerwidget.fwindow:= self;
  fcanvas:= creategdicanvas(fgdi,bmk_rgb,self,icanvas(self));
- fasynccanvas:= creategdicanvas(fgdi,bmk_rgb,self,icanvas(self));
+ {$ifndef use_singlecanvas}
+ if not guisoftbackend then begin
+  fasynccanvas:= creategdicanvas(fgdi,bmk_rgb,self,icanvas(self));
+ end;
+ {$endif}
  fscrollnotifylist:= tnotifylist.create;
  fopacity:= emptyreal;
  inherited create;
  fownerwidget.rootchanged([rcf_windowset]); //nil all references
 end;
 
+
 destructor twindow.destroy;
 begin
  include(fstate,tws_destroying);
- freeandnil(fsysdragobject);
+ if not guisoftbackend then begin
+  freeandnil(fsysdragobject);
+ end;
  container:= 0;
  appinst.twindowdestroyed(self);
  if ftransientfor <> nil then begin
@@ -16002,16 +16034,23 @@ begin
  end;
  destroywindow;
  fcanvas.free;
- fasynccanvas.free;
+ {$ifndef use_singlecanvas}
+ fasynccanvas.free;           //nil on soft backends
+ {$endif}
  inherited;
  destroyregion(fupdateregion);
  fscrollnotifylist.free;
 end;
 
+
 procedure twindow.setasynccanvas(const acanvas: tcanvas);
 begin
  include(fstate,tws_canvasoverride);
- acanvas.initflags(fasynccanvas);
+ {$ifndef use_singlecanvas}
+ if fasynccanvas <> nil then begin
+  acanvas.initflags(fasynccanvas);
+ end;
+ {$endif}
  fownerwidget.fontcanvaschanged;
 end;
 
@@ -16019,7 +16058,11 @@ procedure twindow.releaseasynccanvas;
 begin
  if tws_canvasoverride in fstate then begin
   exclude(fstate,tws_canvasoverride);
-  fasynccanvas.initflags(fasynccanvas);
+  {$ifndef use_singlecanvas}
+  if fasynccanvas <> nil then begin
+   fasynccanvas.initflags(fasynccanvas);
+  end;
+  {$endif}
  end;
 end;
 
@@ -16111,17 +16154,23 @@ begin
   gdierror(fcanvas.creategc(fwindow.id,gck_screen,gc),self);
   gc.paintdevicesize:= fownerwidget.fwidgetrect.size;
   fcanvas.linktopaintdevice(fwindow.id,gc{,fowner.fwidgetrect.size},nullpoint);
-  gdierror(fasynccanvas.creategc(fwindow.id,gck_screen,gc),self);
-  fasynccanvas.linktopaintdevice(fwindow.id,gc,{fowner.fwidgetrect.size,}nullpoint);
+  {$ifndef use_singlecanvas}
+  if fasynccanvas <> nil then begin
+   gdierror(fasynccanvas.creategc(fwindow.id,gck_screen,gc),self);
+   fasynccanvas.linktopaintdevice(fwindow.id,gc,{fowner.fwidgetrect.size,}nullpoint);
+  end;
+  {$endif}
   if appinst <> nil then begin
    tinternalapplication(application).registerwindow(self);
   end;
   if fcaption <> '' then begin
    gui_setwindowcaption(fwindow.id,fcaption);
   end;
+  {$ifndef usesdl}
   if fopacity <> emptyreal then begin
    gui_setwindowopacity(fwindow.id,fopacity);
   end;
+  {$endif}
   fownerwidget.windowcreated;
  end
  else begin
@@ -16139,7 +16188,11 @@ begin
   appinst.unregisterwindow(self);
  end;
  fcanvas.unlink;
- fasynccanvas.unlink;
+ {$ifndef use_singlecanvas}
+ if fasynccanvas <> nil then begin
+  fasynccanvas.unlink;
+ end;
+ {$endif}
  if fwindow.id <> 0 then begin
   appinst.windowdestroyed(fwindow.id);
  end;
@@ -16160,6 +16213,7 @@ begin
  fillchar(fwindow,sizeof(fwindow),0);
  exclude(fstate,tws_windowvisible);
 end;
+
 
 procedure twindow.recreatewindow();
 var
@@ -16509,6 +16563,7 @@ var
  mini1: boolean;
  mydesktop: integer;
 begin
+
  releasemouse;
  fstate:= fstate - [tws_posvalid,tws_sizevalid,tws_windowshowpending];
 {$ifdef mse_debugconfigure}
@@ -16527,9 +16582,15 @@ begin
   if fwindow.id <> 0 then begin
    if tws_windowvisible in fstate then begin
     exclude(fstate,tws_transientforminimized);
+
+   {$ifdef usesdl}
+    if not windowevent then begin
+  {$else}
     if not windowevent or (appinst.factivewindow = self) then begin
+  {$endif}
      endmodal;
-    end;
+     end;
+
     if (fsyscontainer <> sywi_none) or (fcontainer <> 0) then begin
      exclude(fstate,tws_windowvisible);
      if not windowevent then begin
@@ -16899,7 +16960,11 @@ procedure twindow.sizechanged;
 begin
  exclude(fstate,tws_sizevalid);
  tcanvas1(fcanvas).updatesize(fownerwidget.fwidgetrect.size);
- tcanvas1(fasynccanvas).updatesize(fownerwidget.fwidgetrect.size);
+ {$ifndef use_singlecanvas}
+ if fasynccanvas <> nil then begin
+  tcanvas1(fasynccanvas).updatesize(fownerwidget.fwidgetrect.size);
+ end;
+ {$endif}
  if fobjectlinker <> nil then begin
   fobjectlinker.sendevent(oe_changed);
  end;
@@ -16983,6 +17048,14 @@ begin
   checkwindow(false); //ev. reposition window
   fcanvas.reset;
   fcanvas.clipregion:= fupdateregion.region; //canvas owns the region
+
+  if guisoftbackend then begin
+   // SDL2 and the Wayland software gdi have only one clip rectangle:
+   // paint the bounding box of the update region
+   rect1:= fcanvas.clipbox;
+   fcanvas.clipregion:= fcanvas.createregion(rect1);
+  end;
+
   {
   bo1:= appinst.caret.islinkedto(fcanvas) and
    testintersectrect(fcanvas.clipbox,appinst.caret.rootcliprect);
@@ -17497,7 +17570,11 @@ begin
     deleteitem(fwindowstack,typeinfo(windowstackinfoarty),int1);
    end;
   end;
-  gui_raisewindow(winid,wo_popup in self.foptions);
+{$ifndef usesdl}
+ gui_raisewindow(winid,wo_popup in self.foptions);
+{$else}
+  gui_raisewindow(winid);
+{$endif}
   include(fstate,aps_needsupdatewindowstack);
  end;
 end;
@@ -18350,8 +18427,10 @@ begin
  if fopacity <> avalue then begin
   fopacity:= avalue;
   if fwindow.id <> 0 then begin
+ {$ifndef usesdl}
    gui_setwindowopacity(fwindow.id,fopacity);
-  end;
+ {$endif}
+ end;
  end;
 end;
 
@@ -18418,7 +18497,6 @@ end;
 procedure twindow.processsysdnd(const event: twindowevent);
 var
  wi1: twidget;
-// obj1: tsysmimedragobject;
  info: draginfoty;
  bo1: boolean;
 begin
@@ -18460,21 +18538,22 @@ begin
      try
       wi1.dragevent(info);
      finally
+{$if not defined(usesdl) or defined(usewayland)}
       if fdndkind = dek_drop then begin
        gui_sysdnd(sdnda_finished,isysdnd(tsysmimedragobject(fsysdragobject)),
                                                                    nullrect,bo1);
       end
       else begin
        if info.accept then begin
-        gui_sysdnd(sdnda_accept,isysdnd(tsysmimedragobject(fsysdragobject))
-                                                                 ,nullrect,bo1);
+        gui_sysdnd(sdnda_accept,isysdnd(tsysmimedragobject(fsysdragobject)),
+                                                                 nullrect,bo1);
        end
        else begin
         gui_sysdnd(sdnda_reject,isysdnd(tsysmimedragobject(fsysdragobject)),
                                                                    nullrect,bo1);
        end;
       end;
- //     obj1.free;
+{$endif}
      end;
     end;
    end;
@@ -19328,6 +19407,7 @@ begin
  {$ifdef mse_debugwindowfocus}
       debugwriteln('trycancelmodal true '+window.fownerwidget.name+' '+hextostr(winid,8));
  {$endif}
+
       include(appinst.fstate,aps_cancelloop);
       appinst.ffocuslockwindow:= nil;
       appinst.ffocuslocktransientfor:= nil;
@@ -19345,7 +19425,12 @@ begin
       else begin
        gui_setwindowfocus(fmodalwindow.fwindow.id);
       end;
-      gui_raisewindow(fmodalwindow.fwindow.id,wo_popup in fmodalwindow.options);
+        {$ifndef usesdl}
+         gui_raisewindow(fmodalwindow.fwindow.id,wo_popup in fmodalwindow.options);
+         {$else}
+         gui_raisewindow(fmodalwindow.fwindow.id);
+        {$endif}
+
      end;
     end;
    end;
@@ -19720,6 +19805,7 @@ var
  modalinfo: modalinfoty;
 
 begin       //eventloop
+
  if aps_looplocked in fstate then begin
   exit;
  end;
@@ -19820,6 +19906,7 @@ begin       //eventloop
      try
       try
        bo1:= false;
+
        fonapplicationeventlist.doevent(event,bo1);
        if not bo1 then begin
         case event.kind of
@@ -20192,7 +20279,7 @@ begin
     sender.fmodalwidget:= widget;
    end;
   end;
-  sender.activate;
+    sender.activate;
   if fstate * [aps_cancelloop,aps_exitloop] = [] then begin
    try
     eventloop;
@@ -21191,7 +21278,9 @@ begin
  else begin
   id:= awindow.winid;
  end;
- gui_getppmm(id,result.re,result.im);
+{$ifndef usesdl}
+  gui_getppmm(id,result.re,result.im);
+ {$endif}
 end;
 
 function tguiapplication.normalactivewindow: twindow;

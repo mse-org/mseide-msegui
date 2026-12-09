@@ -10,6 +10,7 @@
 unit msedragglob;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 {$R-}{$Q-}
+{$include ../kernel/sdl/msesdl.inc}
 interface
 uses
  mseglob,msegraphutils,mseguiglob,mseevent;
@@ -120,7 +121,9 @@ function tdragobject.checksysdnd(const aaction: sysdndactionty;
 begin
  result:= false;
  if dos_sysdnd in fstate then begin
+{$if not defined(usesdl) or defined(usewayland)}
   gui_sysdnd(aaction,fsysdndintf,arect,result);
+{$endif}
  end;
 end;
 
