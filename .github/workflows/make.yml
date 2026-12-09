@@ -80,7 +80,7 @@ jobs:
           if ! command -v fpc &> /dev/null; then apt-get update && apt-get install -y fpc; fi
           fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
 
-       - name: Cache AArch64 OS Container Environment
+    - name: Cache AArch64 OS Container Environment
       if: matrix.target == 'linux-rpi-aarch64'
       uses: actions/cache@v6
       with:
@@ -103,6 +103,7 @@ jobs:
             apt-get install -y --fix-missing fpc || (apt-get update && apt-get install -y --fix-missing fpc)
           fi
           fpc -Fulib/common/* -Fulib/common/kernel/linux apps/ide/mseide.pas
+  
     # ==========================================
     # 3. WINDOWS HOST BUILD STEPS
     # ==========================================
