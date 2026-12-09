@@ -11,6 +11,7 @@ unit msewidgets;
 
 {$ifdef FPC}{$mode objfpc}{$h+}{$interfaces corba}{$goto on}{$endif}
 {$R-}{$Q-}
+{$include ../kernel/sdl/msesdl.inc}
 interface
 {$ifndef mse_allwarnings}
  {$if fpc_fullversion >= 030100}
@@ -1677,19 +1678,32 @@ end;
 procedure copytoclipboard(const value: msestring;
           const buffer: clipboardbufferty = cbb_clipboard);
 begin
- gui_copytoclipboard(value,buffer);
+{$ifdef usesdl}
+gui_copytoclipboard(value);
+{$else}
+gui_copytoclipboard(value,buffer);
+{$endif}
 end;
 
 function canpastefromclipboard(
              const buffer: clipboardbufferty = cbb_clipboard): boolean;
 begin
+{$ifdef usesdl}
+ result:= gui_canpastefromclipboard();
+{$else}
  result:= gui_canpastefromclipboard(buffer);
+{$endif}
 end;
 
 function pastefromclipboard(out value: msestring;
           const buffer: clipboardbufferty = cbb_clipboard): boolean;
 begin
+{$ifdef usesdl}
+ result:= gui_pastefromclipboard(value) = gue_ok;
+{$else}
  result:= gui_pastefromclipboard(value,buffer) = gue_ok;
+{$endif} 
+ 
 end;
 
 function confirmsavechangedfile(const filename: filenamety;
@@ -6161,6 +6175,9 @@ procedure tpopupwidget.updatewindowinfo(var info: windowinfoty);
 begin
  with info do begin
   options:= [wo_popup];
+  if self is tcustomhintwidget then begin
+   include(options,wo_tooltip);  //hints must not take the focus, menus do
+  end;
   transientfor:= ftransientfor;
  end;
 end;

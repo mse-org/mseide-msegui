@@ -51,6 +51,16 @@ type
    function getdataoffsfont(const afont: fontty): hashoffsetty; override;
    function textbackgroundrect(const drawinfo: drawinfoty;
                         const afont: fontty; out arect: rectty): boolean;
+   function drawscale(const drawinfo: drawinfoty): integer; virtual;
+                    //device pixels per logical unit of the target surface,
+                    //default 1. If > 1 the glyphs are rendered with a font
+                    //of scale * size, the layout stays the one of the
+                    //normal size.
+ 
+   function drawscale120(const drawinfo: drawinfoty): integer; virtual;
+                    //device pixels per logical unit in 1/120 (180 = 1.5),
+                    //default drawscale * 120
+ 
   public
    constructor create(var ainstance: tftfontcache);
    destructor destroy; override;
@@ -100,6 +110,11 @@ type
    fbuffer: pointer;
    fsize: longword;
    fcapacity: longword;
+   ffile: string;            //for the scaled face
+   findex: integer;
+   fheight: integer;         //pixel size of this face / scale
+   fscaled: tftface;         //face with scale * fheight pixels, created on demand
+   fscaledscale: integer;
   protected
    fdataoffset: hashoffsetty;
    fascent: integer;
@@ -114,6 +129,8 @@ type
                const forceload: boolean): boolean;
                             //true if found
    procedure renderglyph(var ainfo: pglyphinfoty);
+   function scaledface(const ascale120: integer): tftface;
+                            //scale in 1/120, nil if not possible
  end;
 
 { tftfontcache }
@@ -150,6 +167,11 @@ begin
    if ft_new_face(ftlib,pchar(str1),int1,ftface) = 0 then begin
     if ft_set_pixel_sizes(ftface,0,aheight) = 0 then begin
      pointer(fontdata^.font):= tftface.create(ftface);
+     with tftface(pointer(fontdata^.font)) do begin
+      ffile:= str1;
+      findex:= int1;
+      fheight:= aheight;
+     end;
      result:= true;
     end;
    end;
@@ -280,38 +302,89 @@ begin
  end;
 end;
 
+function tftfontcache.drawscale(const drawinfo: drawinfoty): integer;
+begin
+ result:= 1;
+end;
+
+function tftfontcache.drawscale120(const drawinfo: drawinfoty): integer;
+begin
+ result:= drawscale(drawinfo) * 120;
+end;
+
+function scalemul(const v,s120: integer): integer;
+                              //round(v * s120 / 120), halves round up
+var
+ i64: int64;
+begin
+ i64:= int64(v) * s120 + 60;
+ if i64 >= 0 then begin
+  result:= i64 div 120;
+ end
+ else begin
+  result:= -((-i64 + 119) div 120);
+ end;
+end;
+
 procedure tftfontcache.drawstring16(var drawinfo: drawinfoty;
                                                      const afont: fontty);
 var
- face: tftface;
- po1: pglyphinfoty;
+ face,sface: tftface;
+ po1,po4: pglyphinfoty;
  po2: pmsecharaty;
  po3: pbitmapdataty;
- int1: integer;
-// rect1: rectty;
+ int1,sc: integer;
  pt1: pointty;
- y1: integer;
+ y1,xl: integer;
 begin
  with drawinfo,text16pos do begin
   if count = 0 then begin
    exit;
   end;
-  pt1.x:= pos^.x + origin.x;
-  y1:= pos^.y + origin.y - 1;
+  sc:= drawscale120(drawinfo);
   face:= tftface(pointer(afont));
   po2:= pointer(text);
-  for int1:= 0 to count-1 do begin
-   if face.getglyph(po2^[int1],po1,true) then begin
-    if po1^.bitmap = 0 then begin
-     face.renderglyph(po1);
+  sface:= nil;
+  if sc > 120 then begin
+   sface:= face.scaledface(sc);
+  end;
+  if sface = nil then begin               //normal size
+   pt1.x:= pos^.x + origin.x;
+   y1:= pos^.y + origin.y - 1;
+   for int1:= 0 to count-1 do begin
+    if face.getglyph(po2^[int1],po1,true) then begin
+     if po1^.bitmap = 0 then begin
+      face.renderglyph(po1);
+     end;
+     if po1^.bitmap <> 0 then begin //render error otherwise
+      po3:= pointer(pchar(face.fbuffer)+po1^.bitmap);
+      pt1.x:= pt1.x + po3^.left;
+      pt1.y:= y1 - po3^.top;
+      drawglyph(drawinfo,pt1,po3);
+      pt1.x:= pt1.x - po3^.left;
+     end;
+     pt1.x:= pt1.x + po1^.width;
     end;
-    if po1^.bitmap <> 0 then begin //render error otherwise
-     po3:= pointer(pchar(face.fbuffer)+po1^.bitmap);
-     pt1.x:= pt1.x + po3^.left;
-     pt1.y:= y1 - po3^.top;
-     drawglyph(drawinfo,pt1,po3);
+   end;
+  end
+  else begin                              //scaled: layout of the normal size,
+   xl:= pos^.x + origin.x;                //glyphs of the large face
+   y1:= scalemul(pos^.y + origin.y,sc) - 1;
+   for int1:= 0 to count-1 do begin
+    if face.getglyph(po2^[int1],po1,false) then begin  //advance, normal size
+     if sface.getglyph(po2^[int1],po4,true) then begin
+      if po4^.bitmap = 0 then begin
+       sface.renderglyph(po4);
+      end;
+      if po4^.bitmap <> 0 then begin
+       po3:= pointer(pchar(sface.fbuffer)+po4^.bitmap);
+       pt1.x:= scalemul(xl,sc) + po3^.left;
+       pt1.y:= y1 - po3^.top;
+       drawglyph(drawinfo,pt1,po3);
+      end;
+     end;
+     xl:= xl + po1^.width;
     end;
-    pt1.x:= pt1.x - po3^.left + po1^.width;
    end;
   end;
  end;
@@ -334,9 +407,35 @@ end;
 
 destructor tftface.destroy;
 begin
+ fscaled.free;
  inherited;
  freemem(fbuffer);
  ft_done_face(fface);
+end;
+
+function tftface.scaledface(const ascale120: integer): tftface;
+var
+ ftface: pft_face;
+begin
+ result:= nil;
+ if (ascale120 < 120) or (ffile = '') then begin
+  exit;
+ end;
+ if (fscaled <> nil) and (fscaledscale = ascale120) then begin
+  result:= fscaled;
+  exit;
+ end;
+ if ft_new_face(ftlib,pchar(ffile),findex,ftface) = 0 then begin
+  if ft_set_pixel_sizes(ftface,0,(fheight * ascale120 + 60) div 120) = 0 then begin
+   fscaled.free;                      //other scale, the old glyphs are useless
+   fscaled:= tftface.create(ftface);
+   fscaledscale:= ascale120;
+   result:= fscaled;
+  end
+  else begin
+   ft_done_face(ftface);
+  end;
+ end;
 end;
 
 function tftface.getbuffer(const asize: integer;
@@ -345,7 +444,9 @@ begin
  result:= fsize;
  fsize:= (fsize + asize + 3) and not 3; //4 byte align
  if fsize > fcapacity then begin
-  fcapacity:= fcapacity * 2 - fcapacity div 2; //* 1.5
+  while fcapacity < fsize do begin       //a big glyph may need more than
+   fcapacity:= fcapacity * 2 - fcapacity div 2;  //one step of * 1.5
+  end;
   reallocmem(fbuffer,fcapacity);
  end;
  if ainit then begin
@@ -358,12 +459,12 @@ procedure tftface.renderglyph(var ainfo: pglyphinfoty);
 var
  po1: pchar;
  so,de: pbyteaty;
- int1,int2,int3: integer;
+ int1,int2,int3,mode: integer;
  bm1: pbitmapdataty;
 begin
  if ft_render_glyph(fface^.glyph,ft_render_mode_normal) = 0 then begin
   with fface^.glyph^,bitmap do begin
-//todo: check bitmap format
+   mode:= ord(pixel_mode);       //1 = mono, 2 = gray, 7 = BGRA color
    po1:= fbuffer;
    int3:= getbuffer(sizeof(bitmapdataty) + width * rows,false);
    ainfo:= pointer(pchar(ainfo) +
@@ -382,8 +483,27 @@ begin
     so:= pointer(pchar(buffer)+(rows-1)*pitch);
    end;
    for int1:= rows - 1 downto 0 do begin
-    for int2:= width-1 downto 0 do begin
-     de[int2]:= so[int2];
+    case mode of
+     1: begin                    //1 bit per pixel, most significant bit first
+      for int2:= 0 to width-1 do begin
+       if ((so^[int2 shr 3] shr (7 - (int2 and 7))) and 1) <> 0 then begin
+        de^[int2]:= 255;
+       end
+       else begin
+        de^[int2]:= 0;
+       end;
+      end;
+     end;
+     7: begin                    //32 bit BGRA (color fonts), use the alpha
+      for int2:= 0 to width-1 do begin
+       de^[int2]:= so^[int2*4+3];
+      end;
+     end;
+     else begin                  //8 bit gray
+      for int2:= width-1 downto 0 do begin
+       de^[int2]:= so^[int2];
+      end;
+     end;
     end;
     de:= pointer(pchar(de)+width);
     so:= pointer(pchar(so)-pitch);
@@ -410,6 +530,7 @@ begin
   if ft_load_glyph(fface,ft_get_char_index(fface,ord(achar)),
                                           ft_load_default) = 0 then begin
    int3:= getbuffer(sizeof(glyphinfoty),false);
+   po1:= pcharrowty(pchar(fbuffer)+fbuckets[int1]); //fbuffer may have moved
    po1^[int2]:= int3;
    ainfo:= pglyphinfoty(pchar(fbuffer)+int3);
    with fface^.glyph^ do begin

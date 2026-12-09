@@ -12,11 +12,19 @@ unit msegenericgdi;
 // under construction
 //
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
+{$include ../kernel/sdl/msesdl.inc}
+
 interface
 //{$checkpointer on}
 uses
- mseguiglob,msegraphics,msetypes,msegraphutils;
+ mseguiglob,msegraphics,msetypes,msegraphutils
+{$if defined(usesdl2) or defined(usesdl3)}
+ ,{$ifdef usesdl3}sdl3msegui{$else}sdl2msegui{$endif}
+{$endif};
 type
+{$if defined(usewayland) or defined(usehybrid)}
+ SDL_Rect = record x,y,w,h: integer; end;
+{$endif}
  rectextentty = integer;
  prectextentty = ^rectextentty;
  rectextentaty = array[0..0] of rectextentty;
@@ -541,6 +549,7 @@ type
 const
  regops: array[regopty] of regopprocty = (@addop,@subop,@intersectop);
 
+//
 procedure stripeop(var reg: regioninfoty;
                              const astripestart: rectextentty;
                              const stripe: pstripety; const op: regopty);
@@ -754,8 +763,13 @@ begin
    else begin
     if pendingmovecount <> 0 then begin
      move(moves^,moved^,pendingmovecount);
+     pendingmovecount:= 0;
     end;
    end;
+  end;
+  if pendingmovecount <> 0 then begin  //last group not yet moved
+   move(moves^,moved^,pendingmovecount);
+   pendingmovecount:= 0;
   end;
   lastdeststripe:= psb1;
  {$ifdef mse_debugregion}
@@ -1091,14 +1105,22 @@ begin
 end;
 
 procedure gdi_copyregion(var drawinfo: drawinfoty); //gdifunc
-//var
-// int1: integer;
 begin
  with drawinfo.regionoperation do begin
+  if (source = 0) or (ptruint(source) < 65536) then begin
+   dest:= 0;
+   exit;
+  end;
   getmem(pointer(dest),sizeof(regioninfoty));
   move(pointer(source)^,pointer(dest)^,sizeof(regioninfoty));
   with pregioninfoty(dest)^ do begin
    if datasize > 0 then begin
+    if pregioninfoty(source)^.datapo = nil then begin
+     datasize:= 0;
+     datapo:= nil;
+     buffersize:= 0;
+     exit;
+    end;
     getmem(datapo,datasize);
     move(pregioninfoty(source)^.datapo^,datapo^,datasize);
    end
@@ -1110,13 +1132,14 @@ begin
  end;
 end;
 
+
 procedure gdi_moveregion(var drawinfo: drawinfoty); //gdifunc
 var
  int1,int2: integer;
  po1: pstripety;
 begin
  with drawinfo.regionoperation do begin
-  with pregioninfoty(dest)^ do begin
+  with pregioninfoty(source)^ do begin   //regmove sets source, not dest
    stripestart:= stripestart + rect.y;
    stripeend:= stripeend + rect.y;
    if rect.x <> 0 then begin
@@ -1151,10 +1174,21 @@ begin
 end;
 
 procedure gdi_regionclipbox(var drawinfo: drawinfoty); //gdifunc
+{$ifdef usesdl}
+var
+ rect1: SDL_Rect;
+{$endif}
 begin
  with drawinfo.regionoperation do begin
   rect:= regextents(pregioninfoty(source)^);
- end;
+{$ifdef usesdl}
+  rect1.x:= rect.x;
+  rect1.y:= rect.y;
+  rect1.w:= rect.cx;
+  rect1.h:= rect.cy;
+  //SDL_RenderSetViewport(drawinfo.gc.handle,@rect1);
+{$endif}
+end;
 end;
 
 procedure gdi_regsubrect(var drawinfo: drawinfoty); //gdifunc
@@ -1176,22 +1210,199 @@ begin
  end;
 end;
 
-procedure gdi_regaddrect(var drawinfo: drawinfoty); //gdifunc
+//
+{$ifdef mse_regioncheck}
 var
- stri1: regionrectstripety;
- ext1: rectextentty;
+ regdebug: boolean = true;
+
+function checkregion(const reg: regioninfoty; out msg: string): boolean;
+var
+ po1: pstripety;
+ int1,int2,rc: integer;
+ sumrects: integer;
+ sumheight: int64;
+ bytes: int64;
+ po2: prectextentty;
 begin
- with drawinfo.regionoperation do begin
-  if recttostripe(rect,ext1,stri1) then begin
-   stripeop(pregioninfoty(dest)^,ext1,@stri1,reop_add);
+ result:= true;
+ msg:= '';
+ with reg do begin
+  if buffersize < datasize then begin
+   msg:= 'buffersize < datasize';
+   result:= false;
+   exit;
+  end;
+  if (stripecount < 0) or (rectcount < 0) then begin
+   msg:= 'negative counts';
+   result:= false;
+   exit;
+  end;
+  if stripecount = 0 then begin
+   exit;
+  end;
+  po1:= datapo;
+  bytes:= 0;
+  sumrects:= 0;
+  sumheight:= 0;
+  for int1:= 0 to stripecount-1 do begin
+   if bytes + sizeof(stripeheaderty) > datasize then begin
+    msg:= 'stripe '+inttostr(int1)+' header beyond datasize';
+    result:= false;
+    exit;
+   end;
+   rc:= po1^.header.rectcount;
+   if (rc < 0) or (rc > 1000000) then begin
+    msg:= 'stripe '+inttostr(int1)+' bad rectcount '+inttostr(rc);
+    result:= false;
+    exit;
+   end;
+   if po1^.header.height <= 0 then begin
+    msg:= 'stripe '+inttostr(int1)+' bad height '+
+                                     inttostr(po1^.header.height);
+    result:= false;
+    exit;
+   end;
+   sumheight:= sumheight + po1^.header.height;
+   sumrects:= sumrects + rc;
+   po2:= prectextentty(pchar(po1)+sizeof(stripeheaderty));
+   for int2:= 0 to rc*2-1 do begin
+    if po2^ < 0 then begin
+     msg:= 'stripe '+inttostr(int1)+' negative extent';
+     result:= false;
+     exit;
+    end;
+    inc(po2);
+   end;
+   bytes:= bytes + sizeof(stripeheaderty) + rc*sizeof(rectdataty);
+   po1:= nextstripe(po1);
+  end;
+  if bytes <> datasize then begin
+   msg:= 'walked bytes '+inttostr(bytes)+' <> datasize '+inttostr(datasize);
+   result:= false;
+  end
+  else begin
+   if sumrects <> rectcount then begin
+    msg:= 'walked rects '+inttostr(sumrects)+' <> rectcount '+
+                                                      inttostr(rectcount);
+    result:= false;
+   end
+   else begin
+    if sumheight <> stripeend - stripestart then begin
+     msg:= 'sum height '+inttostr(sumheight)+' <> stripeend-stripestart '+
+                         inttostr(stripeend-stripestart);
+     result:= false;
+    end;
+   end;
   end;
  end;
 end;
 
+function regiondumpstr(const reg: regioninfoty): string;
+var
+ po1: pstripety;
+ po2: prectextentty;
+ int1,int2: integer;
+ pos1: integer;
+begin
+ result:= 'start='+inttostr(reg.stripestart)+' end='+inttostr(reg.stripeend)+
+          ' stripes='+inttostr(reg.stripecount)+
+          ' rects='+inttostr(reg.rectcount)+
+          ' datasize='+inttostr(reg.datasize)+
+          ' buffersize='+inttostr(reg.buffersize)+' |';
+ if (reg.stripecount <= 0) or (reg.stripecount > 100000) then begin
+  exit;
+ end;
+ po1:= reg.datapo;
+ for int1:= 0 to reg.stripecount-1 do begin
+  result:= result+' ['+inttostr(int1)+' h='+inttostr(po1^.header.height)+
+                      ' n='+inttostr(po1^.header.rectcount);
+  if (po1^.header.rectcount < 0) or (po1^.header.rectcount > 1000) then begin
+   result:= result+' BAD]';
+   exit;
+  end;
+  po2:= prectextentty(pchar(po1)+sizeof(stripeheaderty));
+  pos1:= 0;
+  for int2:= 0 to po1^.header.rectcount-1 do begin
+   pos1:= pos1 + po2^;     //gap
+   inc(po2);
+   result:= result+' x'+inttostr(pos1)+'..'+inttostr(pos1+po2^);
+   pos1:= pos1 + po2^;     //width
+   inc(po2);
+  end;
+  result:= result+']';
+  po1:= nextstripe(po1);
+ end;
+end;
+
+procedure regioncheck(const reg: regioninfoty; const where: string;
+                                                     const arect: rectty);
+var
+ msg: string;
+begin
+ if regdebug then begin
+  if not checkregion(reg,msg) then begin
+   writeln(stderr,'REGION CORRUPT ',where,': ',msg,
+     ' rect=(',arect.x,',',arect.y,',',arect.cx,',',arect.cy,')');
+   writeln(stderr,' STATE: ',regiondumpstr(reg));
+   flush(stderr);
+   halt(99);
+  end;
+ end;
+end;
+{$endif}
+
+procedure gdi_regaddrect(var drawinfo: drawinfoty); //gdifunc
+var
+ stri1: regionrectstripety;
+ ext1: rectextentty;
+{$ifdef mse_regioncheck}
+ before: string;
+ msg: string;
+{$endif}
+begin
+ with drawinfo.regionoperation do begin
+ {$ifdef mse_regioncheck}
+  regioncheck(pregioninfoty(dest)^,'before regaddrect',rect);
+  before:= regiondumpstr(pregioninfoty(dest)^);
+ {$endif}
+  if recttostripe(rect,ext1,stri1) then begin
+   stripeop(pregioninfoty(dest)^,ext1,@stri1,reop_add);
+  end;
+ {$ifdef mse_regioncheck}
+  if regdebug then begin
+   if not checkregion(pregioninfoty(dest)^,msg) then begin
+    writeln(stderr,'REGION CORRUPT after regaddrect: ',msg);
+    writeln(stderr,' rect=(',rect.x,',',rect.y,',',rect.cx,',',rect.cy,')',
+                   ' ext1(astripestart)=',ext1);
+    writeln(stderr,' BEFORE: ',before);
+    writeln(stderr,' AFTER:  ',regiondumpstr(pregioninfoty(dest)^));
+    flush(stderr);
+    halt(99);
+   end;
+  end;
+ {$endif}
+ end;
+end;
+//
+
+
+
 procedure gdi_regaddregion(var drawinfo: drawinfoty); //gdifunc
+{$ifdef usesdl}
+var
+ rect1: SDL_Rect;
+{$endif}
+
 begin
  with drawinfo.regionoperation do begin
   regionop(pregioninfoty(source)^,pregioninfoty(dest)^,reop_add);
+{$ifdef usesdl}
+ rect1.x:= rect.x;
+  rect1.y:= rect.y;
+  rect1.w:= rect.cx;
+  rect1.h:= rect.cy;
+  //SDL_RenderSetViewport(drawinfo.gc.handle,@rect1);
+{$endif}
  end;
 end;
 
@@ -1199,24 +1410,44 @@ procedure gdi_regintersectrect(var drawinfo: drawinfoty); //gdifunc
 var
  stri1: regionrectstripety;
  ext1: rectextentty;
+{$ifdef usesdl}
+ rect1: SDL_Rect;
+{$endif}
 begin
  with drawinfo.regionoperation do begin
   if recttostripe(rect,ext1,stri1) then begin
    stripeop(pregioninfoty(dest)^,ext1,@stri1,reop_intersect);
   end;
- end;
+{$ifdef usesdl}
+  rect1.x:= rect.x;
+  rect1.y:= rect.y;
+  rect1.w:= rect.cx;
+  rect1.h:= rect.cy;
+  //SDL_RenderSetViewport(drawinfo.gc.handle,@rect1);
+{$endif}
+end;
 end;
 
 procedure gdi_regintersectregion(var drawinfo: drawinfoty); //gdifunc
+{$ifdef usesdl}
+var
+ rect1: SDL_Rect;
+{$endif}
 begin
  with drawinfo.regionoperation do begin
   regionop(pregioninfoty(source)^,pregioninfoty(dest)^,reop_intersect);
+{$ifdef usesdl}
+  rect1.x:= rect.x;
+  rect1.y:= rect.y;
+  rect1.w:= rect.cx;
+  rect1.h:= rect.cy;
+  //SDL_RenderSetViewport(drawinfo.gc.handle,@rect1);
+{$endif}
  end;
 end;
 
 procedure segmentellipsef(var drawinfo: drawinfoty;
                       const segmentsproc: pointsfprocty);
-//todo: optimize
 var
  count: integer;
  po1: pfpointty;

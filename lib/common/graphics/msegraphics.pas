@@ -10,6 +10,8 @@
 unit msegraphics;
 {$ifdef FPC}{$mode objfpc}{$h+}{$GOTO ON}{$interfaces corba}{$endif}
 {$R-}{$Q-}
+{$include ../kernel/sdl/msesdl.inc}
+
 interface
 {$ifndef mse_allwarnings}
  {$if fpc_fullversion >= 030100}
@@ -33,17 +35,17 @@ const
  defaultfontalias = 'stf_default';
 
  invalidgchandle = ptruint(-1);
- 
-type 
- childbounds = record  // for wo_transparentbackground     
+
+type
+ childbounds = record  // for wo_transparentbackground
   left: integer;
   top: integer;
   height: integer;
   width: integer;
- end; 
- 
+ end;
+
 var
- mse_formchild : array of childbounds; // for wo_transparentbackground       
+ mse_formchild : array of childbounds; // for wo_transparentbackground
 
 type
  gckindty = (gck_screen,gck_pixmap,gck_printer,gck_metafile);
@@ -976,7 +978,7 @@ type
    constructor create(const user: tobject; const intf: icanvas); virtual;
    destructor destroy; override;
    class function getclassgdifuncs: pgdifunctionaty; virtual;
-
+   function debugstackcount: integer;
    procedure updatewindowoptions(var aoptions: internalwindowoptionsty); virtual;
    function creategc(const apaintdevice: paintdevicety; const akind: gckindty;
                 var gc: gcty; const aprintername: msestring = ''): gdierrorty;
@@ -1442,6 +1444,9 @@ procedure setchildbounds(const sender: TObject);
 
 var
  flushgdi: boolean;
+ guisoftbackend: boolean = {$ifdef usesdl}true{$else}false{$endif};
+          //true: SDL or Wayland software backend (no async canvas, one clip
+          //rectangle); set by gui_init of the Wayland backend
 {$ifdef mse_debuggdisync}
 procedure checkgdilock;
 procedure checkgdiunlocked;
@@ -1470,13 +1475,13 @@ type
 var
  gdilockcount: integer;
  gdilockthread: threadty;
- 
+
 procedure setchildbounds(const sender: TObject);
 var
 // x, y : integer;  // Note: Local variable "y" not used
 x : integer;
 begin
-   
+
 setlength(mse_formchild,0);
 
 if sender is tmseform then
@@ -1537,7 +1542,7 @@ if sender is tmseform then
   mse_formchild[length(mse_formchild) - 1].width  := tcustombooleanedit(tmseform(sender).Children[X]).width;
   mse_formchild[length(mse_formchild) - 1].height  := tcustombooleanedit(tmseform(sender).Children[X]).height;
   end;
- 
+
  end;
 
 procedure initdefaultvalues(var avalue: edgecolorinfoty);
@@ -1755,7 +1760,9 @@ begin
  application.lock();
  gdilockthread:= sys_getcurrentthread();
  if (gdilockcount = 0) and not application.ismainthread then begin
+ {$ifndef usesdl}
   gui_disconnectmaineventqueue();
+ {$endif}
  end;
  inc(gdilockcount);
 end;
@@ -1766,8 +1773,10 @@ begin
  if gdilockcount = 0 then begin
   gdilockthread:= 0;
   if not application.ismainthread then begin
-   gui_connectmaineventqueue();
-  end;
+{$ifndef usesdl}
+  gui_connectmaineventqueue();
+ {$endif}
+   end;
  end;
  application.unlock();
 end;
@@ -2349,7 +2358,6 @@ begin
   end;
  end;
 end;
-
 
 procedure tsimplebitmap.switchtomonochrome;
 begin
@@ -3011,7 +3019,7 @@ end;
 {
 procedure tfont.sethandle(const Value: fontty);
 begin
- if fhandlepo^ <> value then begin
+l
   releasefont(fhandlepo^);
   fhandlepo^ := Value;
   dochanged([cs_font]);
@@ -4389,7 +4397,8 @@ begin
   if count > 0 then begin
    system.move(stack[count-1],stack[count],sizeof(canvasvaluesty));
   end
-  else begin
+    else begin
+
    error(gde_invalidsaveindex,'save 0');
   end;
   fvaluepo:= @stack[count];
@@ -4428,22 +4437,30 @@ begin
  finalize(values);
 end;
 
+{$ifdef usesdl}
+var
+ dbgbigpops: integer;
+{$endif}
+
 function tcanvas.restore(index: integer = -1): integer;
 var
  int1: integer;
  achanged: canvasstatesty;
 begin
+
  with fvaluestack do begin
-  if index >= count then begin
+
+    if index >= count then begin
    error(gde_invalidsaveindex,inttostrmse(index));
-//index:= count-1;
   end;
-  if index < 0 then begin
+
+     if index < 0 then begin
    if count < 2 then begin
     error(gde_invalidsaveindex,inttostrmse(index));
    end;
    index:= count - 2;
   end;
+
   achanged:= [];
   for int1:= count-1 downto index + 1 do begin
    achanged:= achanged + stack[int1].changed;
@@ -4917,6 +4934,24 @@ begin
    opacity:= colortorgb(aopacity);
   end;
 
+{$ifdef usesdl}
+  // SDL: the glyph source can be a color-kind canvas with a mono mask, so
+  // always hand the canvas colors to the backend
+  acolorforeground:= fvaluepo^.color;
+  acolorbackground:= fvaluepo^.colorbackground;
+  checkgcstate([cs_acolorforeground,cs_acolorbackground]);
+{$else}
+  // other backends (Wayland): a color-kind source canvas with a mono mask is
+  // a glyph, the canvas colors must reach the backend as well
+  if guisoftbackend and (amask <> nil) and (amask.kind = bmk_mono) and
+                  (gc.kind = source.fdrawinfo.gc.kind) then begin
+   acolorforeground:= fvaluepo^.color;
+   acolorbackground:= fvaluepo^.colorbackground;
+   checkgcstate([cs_acolorforeground,cs_acolorbackground]);
+  end;
+{$endif}
+
+  if gc.kind <> source.fdrawinfo.gc.kind then begin //different colorformat
   if gc.kind <> source.fdrawinfo.gc.kind then begin //different colorformat
    include(gc.drawingflags,df_colorconvert);
    with fdrawinfo,gc do begin
@@ -5029,6 +5064,7 @@ begin
  if amask <> nil then begin
   exclude(fstate,cs_clipregion);
  end;
+end;
 end;
 
 procedure tcanvas.copyarea(const asource: tcanvas; const asourcerect: rectty;
@@ -7062,6 +7098,11 @@ begin
  //dummy
 end;
 
+function tcanvas.debugstackcount: integer;
+begin
+ result:= fvaluestack.count;
+end;
+
 procedure tcanvas.updatesize(const asize: sizety);
 begin
  fdrawinfo.gc.paintdevicesize:= asize;
@@ -7325,8 +7366,8 @@ begin
 end;
 
 initialization
-{$ifdef mse_flushgdi}
- flushgdi:= true;
+{$if defined(mse_flushgdi) or defined(usesdl)}
+  flushgdi:= true;
 {$endif}
 // setlength(gdifuncs,1); //item 0 = system default
 // gdifuncs[0]:= gui_getgdifuncs;

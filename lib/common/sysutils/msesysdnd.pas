@@ -13,6 +13,7 @@ unit msesysdnd;
 {$ifdef FPC}{$mode objfpc}{$h+}{$interfaces corba}{$endif}
 {$R-}{$Q-}
 
+{$include ../kernel/sdl/msesdl.inc}
 interface
 uses
  mseevent,msetypes,msegraphutils,mseguiglob,msedragglob,msedrag,msestrings,
@@ -128,8 +129,9 @@ begin
  end
  else begin
   result:= '';
+{$if not defined(usesdl) or defined(usewayland)}
   gui_sysdndreaddata(result,formatindex);
-//  guierror(gui_sysdndreaddata(result,typeindex),'Can not read sysdnd data.');
+{$endif}
  end;
 end;
 
@@ -140,8 +142,9 @@ begin
  end
  else begin
   result:= '';
+{$if not defined(usesdl) or defined(usewayland)}
   gui_sysdndreadtext(result,formatindex);
-//  guierror(gui_sysdndreadtext(result,typeindex),'Can not read sysdnd text.');
+{$endif}
  end;
 end;
 

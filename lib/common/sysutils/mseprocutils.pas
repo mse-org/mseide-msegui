@@ -9,6 +9,7 @@
 }
 unit mseprocutils;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
+{$include ../kernel/sdl/msesdl.inc}
 {$ifndef FPC}{$ifdef linux} {$define UNIX} {$endif}{$endif}
 {$if fpc_fullversion >= 30000}
  {$define mse_fpc_3}
@@ -725,7 +726,10 @@ begin
     end
    end
    else begin
+{$if not defined(usesdl) or defined(usewayland)}
     i1:= timedwaitpid(prochandle,@dwo1,timeoutus);
+{$endif}
+   i1 := 0;
     case i1 of
      -2: begin
       result:= pee_timeout;

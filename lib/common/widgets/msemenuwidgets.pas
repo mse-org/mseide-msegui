@@ -10,6 +10,7 @@
 unit msemenuwidgets;
 
 {$ifdef FPC}{$mode objfpc}{$h+}{$goto on}{$endif}
+{$include ../kernel/sdl/msesdl.inc}
 {$R-}{$Q-}
 interface
 {$ifndef mse_allwarnings}
@@ -1757,9 +1758,21 @@ begin
 end;
 
 procedure tpopupmenuwidget.paint(const canvas: tcanvas);
+{$ifdef usesdl}
+var
+ d1,d2: integer;
+{$endif}
 begin
  if not (mls_valid in flayout.state) then begin
+{$ifdef usesdl}
+  d1:= canvas.save;
+  canvas.restore(d1);
+{$endif}
   updatelayout();
+{$ifdef usesdl}
+  d2:= canvas.save;
+  canvas.restore(d2);
+{$endif}
  end;
  inherited;
 end;

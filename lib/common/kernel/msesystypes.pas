@@ -10,6 +10,7 @@
 unit msesystypes;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 {$R-}{$Q-}
+{$include ../kernel/sdl/msesdl.inc}
 interface
 uses
  msetypes,sysutils;
@@ -23,9 +24,9 @@ type
  {$else}
  {$if (fpc_fullversion >= 030200)}
  {$if defined(cpu64) and defined(mswindows)}
- threadty = Longword;
+   threadty = Longword;
  {$else}
- threadty = ptruint;
+   threadty = ptruint;
  {$endif}
  {$else}
  threadty = ptruint;
@@ -38,7 +39,11 @@ type
  prochandlety = type ptrint;
  pprochandlety = ^prochandlety;
 
+ {$if defined(usesdl) and not defined(usewayland)}
+ mutexty = pointer;
+ {$else}
  mutexty = array[0..9] of pointer;
+ {$endif}
  semty = array[0..7] of pointer;
  psemty = ^semty;
  condty = array[0..31] of pointer;
