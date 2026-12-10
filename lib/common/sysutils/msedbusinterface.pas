@@ -73,7 +73,8 @@ type
  end;
 // pvariantarinfoty = ^variantarinfoty;
 
- variantflagty = (vf_var,vf_dict);
+ variantflagty = (vf_var,vf_dict,vf_objpath); //vf_objpath: string is an
+                                              //object path ('o')
  variantflagsty = set of variantflagty;
  variantvaluety = record
 //  types: dbusdatatyarty;
@@ -386,6 +387,7 @@ type
    ferr: dbuserror;
    fbusid: string;
    fbusname: string;
+   faddress: string;   //'' = session bus
    fitems: tdbusitemhashdatalist;
    fregisteringobj: pobjinfoty;
    fregisteringpath: string;
@@ -435,6 +437,8 @@ type
    destructor destroy(); override;
    function connected: boolean;
    function connect: boolean;
+   function connectaddress(const aaddress: string): boolean;
+                         //connect to the bus at aaddress, no well known name
     //idbusservice
    procedure registerobject(const sender: idbusobject);
    procedure unregisterobject(const sender: idbusobject);
@@ -625,6 +629,7 @@ var
 // busname: string;
 // fdbc: tdbusservice;
  dbuslibinited: boolean;
+ dbusconnections: int32;   //open connections, dbus_shutdown() at 0
  nextidnumber: card16;
 // userdatacache: linklistty;
  dbusalignments: array[dbusdataty] of int32;
@@ -1195,7 +1200,12 @@ begin
 {$endif}
  case avalue.kind of
   vvk_string: begin
-   result:= dbusdatastrings[dbt_string];
+   if vf_objpath in avalue.flags then begin
+    result:= dbusdatastrings[dbt_object_path];
+   end
+   else begin
+    result:= dbusdatastrings[dbt_string];
+   end;
   end;
   vvk_int32: begin
    result:= dbusdatastrings[dbt_int32];
@@ -2352,8 +2362,13 @@ procedure tdbusservice.setupmessage(const amessage: pdbusmessage;
     raiseerror('dbuscallmethod() variant data type not yet supported');
    end;
   end;
-  if dbus_message_iter_append_basic(piter,
-                               dbusdatatycodes[param.kind],p1) = 0 then begin
+  if (param.kind = vvk_string) and (vf_objpath in param.flags) then begin
+   i1:= DBUS_TYPE_OBJECT_PATH;
+  end
+  else begin
+   i1:= dbusdatatycodes[param.kind];
+  end;
+  if dbus_message_iter_append_basic(piter,i1,p1) = 0 then begin
    outofmemory();
    goto errorlab;
   end;
@@ -3057,6 +3072,19 @@ errorlab:
  end;
 end;
 
+function tdbusservice.connectaddress(const aaddress: string): boolean;
+begin
+ if fconn <> nil then begin
+  result:= true;
+  exit;
+ end;
+ faddress:= aaddress;
+ result:= connect();
+ if not result then begin
+  faddress:= '';
+ end;
+end;
+
 function tdbusservice.connect: boolean;
 var
  i1,i2: int32;
@@ -3072,28 +3100,49 @@ begin
    exit;
   end;
   dbus_error_init(@ferr);
-  fconn:= dbus_bus_get_private(dbus_bus_session,err);
-  if fconn = nil then begin
-   checkok();
+  if faddress <> '' then begin           //private bus, like AT-SPI
+   fconn:= dbus_connection_open_private(pchar(faddress),err());
+   if fconn <> nil then begin
+    if dbus_bus_register(fconn,err()) = 0 then begin
+     checkok();
+     dbus_connection_close(fconn);
+     fconn:= nil;
+    end;
+   end
+   else begin
+    checkok();
+   end;
   end
   else begin
+   fconn:= dbus_bus_get_private(dbus_bus_session,err);
+   if fconn = nil then begin
+    checkok();
+   end;
+  end;
+  if fconn <> nil then begin
+   inc(dbusconnections);
    dbus_connection_set_exit_on_disconnect(fconn,0);
    fbusid:= dbus_bus_get_unique_name(fconn);
-   s1:= msebusname+'-'+inttostr(sys_getpid())+'-';
-   i1:= nextidnumber;
-   repeat
-    s2:= s1+inttostr(i1);
-    i2:= dbus_bus_request_name(fconn,pchar(s2),
-                                 DBUS_NAME_FLAG_DO_NOT_QUEUE,err());
-    inc(i1);
-    if (i1 > nextidnumber+200) or (i2 < 0)  then begin
-     disconnect();
-     exit;
-    end;
-   until (i2 = DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER){ or
-           (i2 = DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER)};
-   nextidnumber:= i1;
-   fbusname:= s2;
+   if faddress <> '' then begin
+    fbusname:= fbusid;                   //no well known name needed
+   end
+   else begin
+    s1:= msebusname+'-'+inttostr(sys_getpid())+'-';
+    i1:= nextidnumber;
+    repeat
+     s2:= s1+inttostr(i1);
+     i2:= dbus_bus_request_name(fconn,pchar(s2),
+                                  DBUS_NAME_FLAG_DO_NOT_QUEUE,err());
+     inc(i1);
+     if (i1 > nextidnumber+200) or (i2 < 0)  then begin
+      disconnect();
+      exit;
+     end;
+    until (i2 = DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER){ or
+            (i2 = DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER)};
+    nextidnumber:= i1;
+    fbusname:= s2;
+   end;
    dbus_connection_add_filter(fconn,@filtertrampoline,self,nil);
     //start asynchronous message handling
    dbus_connection_set_watch_functions(fconn,@addwatch,@removewatch,
@@ -3122,7 +3171,11 @@ begin
    application.unregisteronidle(@doidle);
   end;
   err(); //free ferr
-  dbus_shutdown();
+  dec(dbusconnections);
+  if dbusconnections <= 0 then begin
+   dbusconnections:= 0;
+   dbus_shutdown();
+  end;
   fconn:= nil;
   fbusid:= '';
   fbusname:= '';

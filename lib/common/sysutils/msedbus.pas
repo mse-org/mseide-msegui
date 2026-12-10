@@ -359,6 +359,12 @@ var
  dbus_bus_get_private:
    function(type_: DBusBusType; error: PDBusError): PDBusConnection
                                     {$ifdef wincall}stdcall{$else}cdecl{$endif};
+ dbus_connection_open_private:
+   function(address: pcchar; error: PDBusError): PDBusConnection
+                                    {$ifdef wincall}stdcall{$else}cdecl{$endif};
+ dbus_bus_register:
+   function(connection: PDBusConnection; error: PDBusError): dbus_bool_t
+                                    {$ifdef wincall}stdcall{$else}cdecl{$endif};
  dbus_connection_close: procedure(connection: pDBusConnection)
                                     {$ifdef wincall}stdcall{$else}cdecl{$endif};
  dbus_shutdown: procedure()
@@ -643,9 +649,8 @@ const
   (n: 'dbus_timeout_set_data'; d: @dbus_timeout_set_data),       //20
   (n: 'dbus_timeout_handle'; d: @dbus_timeout_handle),           //21
   (n: 'dbus_timeout_get_enabled'; d: @dbus_timeout_get_enabled), //22
-  (n: 'dbus_timeout_needs_restart';
-           d: @dbus_timeout_needs_restart),                      //23
-  (n: 'dbus_timeout_restarted'; d: @dbus_timeout_restarted),     //24
+//dbus_timeout_needs_restart and dbus_timeout_restarted are not exported by
+//newer libdbus versions, see funcsopt (index numbers below are not exact)
 
   (n: 'dbus_error_init'; d: @dbus_error_init),                   //25
   (n: 'dbus_error_free'; d: @dbus_error_free),                   //26
@@ -727,19 +732,30 @@ const
   (n: 'dbus_pending_call_steal_reply';
            d: @dbus_pending_call_steal_reply),                   //74
   (n: 'dbus_bus_add_match'; d: @dbus_bus_add_match),             //75
-  (n: 'dbus_bus_remove_match'; d: @dbus_bus_remove_match)        //76
+  (n: 'dbus_bus_remove_match'; d: @dbus_bus_remove_match),       //76
+  (n: 'dbus_connection_open_private';
+           d: @dbus_connection_open_private),                    //77
+  (n: 'dbus_bus_register'; d: @dbus_bus_register)                //78
  );
 
 {
   (n: ''; d: @),//
 }
+ funcsopt: array[0..1] of funcinfoty = (
+  (n: 'dbus_timeout_needs_restart'; d: @dbus_timeout_needs_restart),
+  (n: 'dbus_timeout_restarted'; d: @dbus_timeout_restarted)
+ );
 
  errormessage = 'Can not load D-Bus library. ';
 
 begin
  if not onlyonce or (libinfo.refcount = 0) then begin
-  result:= initializedynlib(libinfo,sonames,dbuslib,funcs,[],
+  initializedynlib(libinfo,sonames,dbuslib,funcs,funcsopt,
                                           errormessage,@inidbus,true);
+  result:= libinfo.libhandle <> 0;  //missing optional functions are ok
+ end
+ else begin
+  result:= true;
  end;
 end;
 
