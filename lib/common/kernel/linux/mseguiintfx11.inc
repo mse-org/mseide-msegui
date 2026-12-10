@@ -6978,13 +6978,12 @@ function xgetdefaultmse(dpy: pointer; prog,opt: pchar): pchar; cdecl;
                                        external libX11 name 'XGetDefault';
 
 const
- x11autoscale = false;  //HiDPI is only enabled with MSEX11SCALE until the
-                        //drawing code is finished
+ x11autoscale = true;   //MSEX11SCALE overrides, otherwise Xft.dpi/96 is used
 
 procedure initx11scale;
           //MSEX11SCALE: 1 = off, 2..4 = forced integer,
           //             1.25, 150%, 225% etc. = forced fractional (100..400%),
-          //otherwise Xft.dpi/96 (fractional, 1/120 steps)
+          //otherwise Xft.dpi/96: below 110% = off, else rounded to 5% steps
 var
  str1: string;
  po1: pchar;
@@ -7016,8 +7015,11 @@ begin
    if po1 <> nil then begin
     f1:= strtofloatdef(string(po1),96);
     i1:= round(f1 / 96 * 120);
-    if i1 < 120 then begin
+    if i1 < 132 then begin             //below 110%: fonts only, no HiDPI
      i1:= 120;
+    end
+    else begin
+     i1:= ((i1 + 3) div 6) * 6;        //nearest 5%
     end;
     if i1 > 480 then begin
      i1:= 480;
