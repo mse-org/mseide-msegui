@@ -28,7 +28,7 @@ interface
 uses
  ctypes,BaseUnix,sysutils,msesoftsurface,waylandbase,waylandcore,
  waylandxdgshell,waylandviewporter,waylandfractionalscale,waylandxdgoutput,
- xkbcommon;
+ waylandprimsel,xkbcommon;
 
 type
  twlwindowkind = (wlk_toplevel,wlk_popup,wlk_tooltip);
@@ -182,6 +182,10 @@ function wlc_windowfromsurface(const asurface: pointer): twlwindow;
 function wlc_clipboardset(const utf8: string): boolean;
 function wlc_clipboardcanpaste: boolean;
 function wlc_clipboardget(out utf8: string): boolean;
+//primary selection (select = copy, middle click = paste), text only
+function wlc_primaryset(const utf8: string): boolean;
+function wlc_primarycanpaste: boolean;
+function wlc_primaryget(out utf8: string): boolean;
 
 //drag and drop
 type
@@ -2203,6 +2207,258 @@ begin
  fpclose(fds[0]);
 end;
 
+//primary selection, zwp_primary_selection_device_manager_v1
+
+type
+ twlpsoffer = class
+  proxy: pointer;
+  mimes: array of string;
+  function textmime: string;
+ end;
+
+var
+ psmgr,psdev: pointer;              //manager and device, nil if unsupported
+ psdl: tzwp_primary_selection_device_v1_listener;
+ psol: tzwp_primary_selection_offer_v1_listener;
+ pssl: tzwp_primary_selection_source_v1_listener;
+ psoffers: array of twlpsoffer;     //all live offers
+ psseloffer: twlpsoffer;            //current primary selection offer
+ pssrcobj: pointer;                 //our primary source, nil if not owner
+ pssrctext: string;                 //utf8 text of our primary source
+
+function twlpsoffer.textmime: string;
+const
+ names: array[0..3] of string = ('text/plain;charset=utf-8','UTF8_STRING',
+                                                       'text/plain','TEXT');
+var
+ i,j: integer;
+begin
+ result:= '';
+ for j:= 0 to high(names) do begin
+  for i:= 0 to high(mimes) do begin
+   if mimes[i] = names[j] then begin
+    result:= names[j];
+    exit;
+   end;
+  end;
+ end;
+end;
+
+function psfindoffer(const aproxy: pointer): twlpsoffer;
+var
+ i: integer;
+begin
+ result:= nil;
+ for i:= 0 to high(psoffers) do begin
+  if psoffers[i].proxy = aproxy then begin
+   result:= psoffers[i];
+   exit;
+  end;
+ end;
+end;
+
+procedure psfreeoffer(const aoffer: twlpsoffer);
+var
+ i: integer;
+begin
+ if aoffer = nil then begin
+  exit;
+ end;
+ for i:= 0 to high(psoffers) do begin
+  if psoffers[i] = aoffer then begin
+   psoffers[i]:= psoffers[high(psoffers)];
+   setlength(psoffers,high(psoffers));
+   break;
+  end;
+ end;
+ if psseloffer = aoffer then begin
+  psseloffer:= nil;
+ end;
+ if aoffer.proxy <> nil then begin
+  zwp_primary_selection_offer_v1_destroy(aoffer.proxy);
+ end;
+ aoffer.free;
+end;
+
+procedure onpsoffer(data: pointer; ofr: pointer; mime_type: pchar); cdecl;
+var
+ o: twlpsoffer;
+begin
+ o:= psfindoffer(ofr);
+ if o <> nil then begin
+  setlength(o.mimes,length(o.mimes) + 1);
+  o.mimes[high(o.mimes)]:= mime_type;
+ end;
+end;
+
+procedure onpsdataoffer(data: pointer; dev: pointer; offer: pointer); cdecl;
+var
+ o: twlpsoffer;
+begin
+ o:= twlpsoffer.create;
+ o.proxy:= offer;
+ setlength(psoffers,length(psoffers) + 1);
+ psoffers[high(psoffers)]:= o;
+ zwp_primary_selection_offer_v1_add_listener(offer,@psol,nil);
+end;
+
+procedure onpsselection(data: pointer; dev: pointer; id: pointer); cdecl;
+var
+ i: integer;
+begin
+ if wlc_debug then begin
+  writeln('primary selection event, offer=',id <> nil);
+  flush(system.output);
+ end;
+ if id = nil then begin
+  psseloffer:= nil;
+ end
+ else begin
+  psseloffer:= psfindoffer(id);
+ end;
+ for i:= high(psoffers) downto 0 do begin   //only the selection is of interest
+  if psoffers[i] <> psseloffer then begin
+   psfreeoffer(psoffers[i]);
+  end;
+ end;
+end;
+
+procedure onpssend(data: pointer; src: pointer; mime_type: pchar;
+                                                  fd: cint32); cdecl;
+begin
+ if wlc_debug then begin
+  writeln('primary send: ',mime_type,' len=',length(pssrctext));
+  flush(system.output);
+ end;
+ writepipe(fd,pssrctext);
+end;
+
+procedure onpscancelled(data: pointer; src: pointer); cdecl;
+begin
+ if wlc_debug then begin
+  writeln('primary cancelled, own=',src = pssrcobj);
+  flush(system.output);
+ end;
+ if src = pssrcobj then begin
+  pssrcobj:= nil;
+  pssrctext:= '';
+ end;
+ zwp_primary_selection_source_v1_destroy(src);
+end;
+
+procedure setprimarylisteners;
+begin
+ zwp_primary_selection_device_v1_noop_listener(psdl);
+ psdl.data_offer:= @onpsdataoffer;
+ psdl.selection:= @onpsselection;
+ zwp_primary_selection_offer_v1_noop_listener(psol);
+ psol.offer:= @onpsoffer;
+ zwp_primary_selection_source_v1_noop_listener(pssl);
+ pssl.send:= @onpssend;
+ pssl.cancelled:= @onpscancelled;
+end;
+
+function wlc_primaryset(const utf8: string): boolean;
+var
+ src: pointer;
+begin
+ result:= false;
+ if wlc_debug then begin
+  writeln('primary set: mgr=',psmgr <> nil,' dev=',psdev <> nil,
+          ' len=',length(utf8),' serial=',wlc_lastserial);
+  flush(system.output);
+ end;
+ if (psmgr = nil) or (psdev = nil) or (utf8 = '') then begin
+  exit;
+ end;
+ src:= zwp_primary_selection_device_manager_v1_create_source(psmgr);
+ if src = nil then begin
+  exit;
+ end;
+ zwp_primary_selection_source_v1_add_listener(src,@pssl,nil);
+ zwp_primary_selection_source_v1_offer(src,'text/plain;charset=utf-8');
+ zwp_primary_selection_source_v1_offer(src,'UTF8_STRING');
+ zwp_primary_selection_source_v1_offer(src,'text/plain');
+ zwp_primary_selection_source_v1_offer(src,'TEXT');
+ pssrctext:= utf8;
+ pssrcobj:= src;     //the old source gets cancelled by the compositor
+ zwp_primary_selection_device_v1_set_selection(psdev,src,wlc_lastserial);
+ wl_display_flush(display);
+ result:= true;
+end;
+
+function wlc_primarycanpaste: boolean;
+begin
+ result:= (pssrcobj <> nil) or
+          ((psseloffer <> nil) and (psseloffer.textmime <> ''));
+end;
+
+function wlc_primaryget(out utf8: string): boolean;
+var
+ mime: string;
+ fds: tfildes;
+ buf: array[0..4095] of char;
+ n: ptrint;
+ l: integer;
+ pfd: tpollfd;
+ t0: qword;
+begin
+ utf8:= '';
+ result:= false;
+ if pssrcobj <> nil then begin         //we are the owner
+  utf8:= pssrctext;
+  result:= true;
+  exit;
+ end;
+ if psseloffer = nil then begin
+  exit;
+ end;
+ mime:= psseloffer.textmime;
+ if mime = '' then begin
+  exit;
+ end;
+ if fppipe(fds) <> 0 then begin
+  exit;
+ end;
+ zwp_primary_selection_offer_v1_receive(psseloffer.proxy,pchar(mime),fds[1]);
+ wl_display_flush(display);
+ fpclose(fds[1]);
+ t0:= gettickcount64;
+ while gettickcount64 - t0 < 3000 do begin
+  pfd.fd:= fds[0];
+  pfd.events:= POLLIN;
+  pfd.revents:= 0;
+  n:= fppoll(@pfd,1,500);
+  if n < 0 then begin
+   if fpgeterrno <> ESysEINTR then begin
+    break;
+   end;
+  end
+  else begin
+   if n > 0 then begin
+    n:= fpread(fds[0],buf,sizeof(buf));
+    if n > 0 then begin
+     l:= length(utf8);
+     setlength(utf8,l + n);
+     move(buf,utf8[l + 1],n);
+    end
+    else begin
+     if n = 0 then begin             //end of data
+      result:= true;
+      break;
+     end
+     else begin
+      if fpgeterrno <> ESysEINTR then begin
+       break;
+      end;
+     end;
+    end;
+   end;
+  end;
+ end;
+ fpclose(fds[0]);
+end;
+
 //drag and drop, receiving
 
 procedure onoffersrcactions(data: pointer; ofr: pointer;
@@ -2615,6 +2871,10 @@ begin
  if s = 'zxdg_output_manager_v1' then begin
   xdgoutmgr:= wl_registry_bind(reg,name,@zxdg_output_manager_v1_interface,1);
  end;
+ if s = 'zwp_primary_selection_device_manager_v1' then begin
+  psmgr:= wl_registry_bind(reg,name,
+                      @zwp_primary_selection_device_manager_v1_interface,1);
+ end;
  if s = 'wl_data_device_manager' then begin
   if version > 3 then begin
    version:= 3;
@@ -2728,6 +2988,11 @@ begin
   dol.action:= @onofferaction;
   ddev:= wl_data_device_manager_get_data_device(ddm,seat);
   wl_data_device_add_listener(ddev,@ddl,nil);
+ end;
+ if (psmgr <> nil) and (seat <> nil) then begin
+  setprimarylisteners;
+  psdev:= zwp_primary_selection_device_manager_v1_get_device(psmgr,seat);
+  zwp_primary_selection_device_v1_add_listener(psdev,@psdl,nil);
  end;
  fpsignal(SIGPIPE,signalhandler(SIG_IGN));   //clipboard readers can go away
  wl_display_roundtrip(display);      //seat capabilities, output mode

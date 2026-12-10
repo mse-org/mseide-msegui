@@ -1504,7 +1504,7 @@ begin
 end;
 {$else}
 var
- localbuffertext: msestring;     //buffers other than cbb_clipboard
+ localbuffertext: msestring;     //last text copied to cbb_primary
 
 function gui_copytoclipboard(const value: msestring;
                              const buffer: clipboardbufferty): guierrorty;
@@ -1513,8 +1513,9 @@ begin
   clipboardtext:= value;
   wlc_clipboardset(stringtoutf8ansi(value));
  end
- else begin
+ else begin                       //primary selection: select = copy
   localbuffertext:= value;
+  wlc_primaryset(stringtoutf8ansi(value));
  end;
  result:= gue_ok;
 end;
@@ -1525,7 +1526,7 @@ begin
   result:= wlc_clipboardcanpaste or (clipboardtext <> '');
  end
  else begin
-  result:= localbuffertext <> '';
+  result:= wlc_primarycanpaste or (localbuffertext <> '');
  end;
 end;
 
@@ -1542,8 +1543,13 @@ begin
    value:= clipboardtext;
   end;
  end
- else begin
-  value:= localbuffertext;
+ else begin                       //primary selection: middle click
+  if wlc_primaryget(s) then begin
+   value:= utf8tomsestring(s);
+  end
+  else begin
+   value:= localbuffertext;
+  end;
  end;
  result:= gue_ok;
 end;
