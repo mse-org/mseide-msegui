@@ -87,11 +87,13 @@ procedure softcopy(const dest: psoftsurfacety; const dx,dy: integer;
                    //dest and src may be the same surface (plain copy only),
                    //dx,dy are logical units of dest, srcrect is in logical
                    //units of src, if the scales of the surfaces are different
-                   //the area is scaled with nearest neighbour (dest <> src)
+                   //the area is scaled, see softcopyscaled (dest <> src)
 procedure softcopyscaled(const dest: psoftsurfacety; const drect: softrectty;
                    const src: psoftsurfacety; const srect: softrectty;
                    const blend: boolean);
-                   //nearest neighbour scaling of srect into drect, clipped,
+                   //scaling of srect into drect, clipped, nearest neighbour for
+                   //exact integer ratios, Catmull-Rom for small upscaled areas
+                   //(icons), bilinear otherwise,
                    //dest and src must be different surfaces, drect in logical
                    //units of dest, srect in logical units of src
 procedure softblendmask(const dest: psoftsurfacety; const dx,dy: integer;
@@ -647,15 +649,84 @@ begin
  end;
 end;
 
+type
+ tapty = record
+  i: array[0..3] of integer;       //absolute source indices, already clamped
+  w: array[0..3] of single;        //weights, sum = 1
+ end;
+ taparty = array of tapty;
+
+procedure maketaps(var taps: taparty; const dfirst,dcount,dorigin,dlen,
+                         sorigin,slen,slo,shi: integer; const cubic: boolean);
+          //filter taps for the destination pixels dfirst..dfirst+dcount-1 of a
+          //destination range of dlen pixels starting at dorigin, mapped to a
+          //source range of slen pixels starting at sorigin.
+          //slo..shi = allowed source indices (the taps are clamped to them, so
+          //a neighbouring icon in an image strip never bleeds in).
+          //cubic: Catmull-Rom (4 taps, sharper), else linear (taps 1 and 2).
+var
+ n,k,idx,fl: integer;
+ p: int64;
+ t,t2,t3: single;
+begin
+ setlength(taps,dcount);
+ for n:= 0 to dcount - 1 do begin
+  //source position of the destination pixel centre, in 1/65536 pixels
+  p:= ((int64(2) * (dfirst + n - dorigin) + 1) * slen * 65536) div
+                                               (int64(2) * dlen) - 32768;
+  if p >= 0 then begin
+   fl:= p shr 16;
+  end
+  else begin
+   fl:= -((-p + 65535) shr 16);                //floor
+  end;
+  t:= (p - int64(fl) * 65536) / 65536;
+  with taps[n] do begin
+   if cubic then begin
+    t2:= t * t;
+    t3:= t2 * t;
+    w[0]:= -0.5 * t3 + t2 - 0.5 * t;
+    w[1]:= 1.5 * t3 - 2.5 * t2 + 1;
+    w[2]:= -1.5 * t3 + 2 * t2 + 0.5 * t;
+    w[3]:= 0.5 * t3 - 0.5 * t2;
+   end
+   else begin
+    w[0]:= 0;
+    w[1]:= 1 - t;
+    w[2]:= t;
+    w[3]:= 0;
+   end;
+   for k:= 0 to 3 do begin
+    idx:= sorigin + fl - 1 + k;
+    if idx < slo then begin
+     idx:= slo;
+    end;
+    if idx > shi then begin
+     idx:= shi;
+    end;
+    i[k]:= idx;
+   end;
+  end;
+ end;
+end;
+
 //device pixels, both surfaces must be valid
 procedure rawcopyscaled(const dest: psoftsurfacety; const drect: softrectty;
                    const src: psoftsurfacety; const srect: softrectty;
                    const blend: boolean);
+          //exact integer ratios and copies within 1 pixel: nearest neighbour,
+          //small upscaled areas (icons): Catmull-Rom, everything else bilinear.
+          //Alpha is weighted, so transparent pixels do not darken the edges.
 var
- vis: softrectty;
- x,y,sx,sy: integer;
+ vis,sv: softrectty;
+ x,y,sx,sy,k,l,k0,k1: integer;
  dp: plongword;
+ sp: plongword;
  s: longword;
+ smooth,cubic: boolean;
+ xt,yt: taparty;
+ wgt,wa,aa,rr,gg,bb: single;
+ pa,ai,ri,gi,bi: integer;
 begin
  if (drect.cx <= 0) or (drect.cy <= 0) or (srect.cx <= 0) or
           (srect.cy <= 0) then begin
@@ -665,32 +736,115 @@ begin
  if (vis.cx <= 0) or (vis.cy <= 0) then begin
   exit;
  end;
- for y:= vis.y to vis.y + vis.cy - 1 do begin
-  sy:= srect.y + integer(((int64(2) * (y - drect.y) + 1) * srect.cy) div
+ sv:= intersectrect(srect,softrect(0,0,src^.width,src^.height));
+ if (sv.cx <= 0) or (sv.cy <= 0) then begin
+  exit;
+ end;
+ smooth:= not (((drect.cx mod srect.cx = 0) and (drect.cy mod srect.cy = 0)) or
+               ((abs(drect.cx - srect.cx) <= 1) and
+                                      (abs(drect.cy - srect.cy) <= 1)));
+ if not smooth then begin                       //nearest neighbour
+  for y:= vis.y to vis.y + vis.cy - 1 do begin
+   sy:= srect.y + integer(((int64(2) * (y - drect.y) + 1) * srect.cy) div
                                                        (int64(2) * drect.cy));
-  if (sy >= 0) and (sy < src^.height) then begin
-   dp:= pixelpo(dest,vis.x,y);
-   for x:= vis.x to vis.x + vis.cx - 1 do begin
-    sx:= srect.x + integer(((int64(2) * (x - drect.x) + 1) * srect.cx) div
+   if (sy >= 0) and (sy < src^.height) then begin
+    dp:= pixelpo(dest,vis.x,y);
+    for x:= vis.x to vis.x + vis.cx - 1 do begin
+     sx:= srect.x + integer(((int64(2) * (x - drect.x) + 1) * srect.cx) div
                                                        (int64(2) * drect.cx));
-    if (sx >= 0) and (sx < src^.width) then begin
-     s:= pixelpo(src,sx,sy)^;
-     if blend then begin
-      if (s shr 24) = 255 then begin
-       dp^:= s;
+     if (sx >= 0) and (sx < src^.width) then begin
+      s:= pixelpo(src,sx,sy)^;
+      if blend then begin
+       if (s shr 24) = 255 then begin
+        dp^:= s;
+       end
+       else begin
+        if (s shr 24) <> 0 then begin
+         dp^:= blendpixel(dp^,s and $00FFFFFF,s shr 24);
+        end;
+       end;
       end
       else begin
-       if (s shr 24) <> 0 then begin
-        dp^:= blendpixel(dp^,s and $00FFFFFF,s shr 24);
-       end;
+       dp^:= s;
       end;
-     end
-     else begin
-      dp^:= s;
+     end;
+     inc(dp);
+    end;
+   end;
+  end;
+  exit;
+ end;
+ //upscaled small areas (icons) use the sharper kernel
+ cubic:= (drect.cx >= srect.cx) and (drect.cy >= srect.cy) and
+                                       (int64(drect.cx) * drect.cy <= 6000);
+ if cubic then begin
+  k0:= 0;
+  k1:= 3;
+ end
+ else begin
+  k0:= 1;
+  k1:= 2;
+ end;
+ maketaps(xt,vis.x,vis.cx,drect.x,drect.cx,srect.x,srect.cx,sv.x,
+                                                    sv.x + sv.cx - 1,cubic);
+ maketaps(yt,vis.y,vis.cy,drect.y,drect.cy,srect.y,srect.cy,sv.y,
+                                                    sv.y + sv.cy - 1,cubic);
+ for y:= 0 to vis.cy - 1 do begin
+  dp:= pixelpo(dest,vis.x,vis.y + y);
+  for x:= 0 to vis.cx - 1 do begin
+   aa:= 0;
+   rr:= 0;
+   gg:= 0;
+   bb:= 0;
+   for k:= k0 to k1 do begin
+    sp:= pixelpo(src,0,yt[y].i[k]);
+    for l:= k0 to k1 do begin
+     s:= plongword(pbyte(sp) + xt[x].i[l] * 4)^;
+     pa:= s shr 24;
+     if pa <> 0 then begin
+      wgt:= yt[y].w[k] * xt[x].w[l];
+      wa:= wgt * pa;                        //weight * alpha
+      aa:= aa + wa;
+      rr:= rr + wa * ((s shr 16) and $ff);
+      gg:= gg + wa * ((s shr 8) and $ff);
+      bb:= bb + wa * (s and $ff);
      end;
     end;
-    inc(dp);
    end;
+   ai:= trunc(aa + 0.5);
+   if ai > 255 then begin
+    ai:= 255;
+   end;
+   if ai <= 0 then begin                     //fully transparent
+    if not blend then begin
+     dp^:= 0;
+    end;
+   end
+   else begin
+    ri:= trunc(rr / aa + 0.5);
+    gi:= trunc(gg / aa + 0.5);
+    bi:= trunc(bb / aa + 0.5);
+    if ri < 0 then begin ri:= 0; end;
+    if ri > 255 then begin ri:= 255; end;
+    if gi < 0 then begin gi:= 0; end;
+    if gi > 255 then begin gi:= 255; end;
+    if bi < 0 then begin bi:= 0; end;
+    if bi > 255 then begin bi:= 255; end;
+    s:= (longword(ai) shl 24) or (longword(ri) shl 16) or
+                                    (longword(gi) shl 8) or longword(bi);
+    if blend then begin
+     if ai = 255 then begin
+      dp^:= s;
+     end
+     else begin
+      dp^:= blendpixel(dp^,s and $00FFFFFF,ai);
+     end;
+    end
+    else begin
+     dp^:= s;
+    end;
+   end;
+   inc(dp);
   end;
  end;
 end;
