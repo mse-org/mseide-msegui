@@ -485,9 +485,22 @@ end;
 
 procedure ttraywidget.dbusdoactivate(const sender: tstatusnotifieritem;
                const apos: pointty);
+var
+ info: mouseeventinfoty;
+ m1: mouseeventty;
 begin
  if canevent(tmethod(fondbusactivate)) then begin
   fondbusactivate(self);
+ end
+ else begin
+  m1:= onmouseevent;       //old style: same as a left button release
+  if canevent(tmethod(m1)) then begin
+   fillchar(info,sizeof(info),0);
+   info.eventkind:= ek_buttonrelease;
+   info.button:= mb_left;
+   info.pos:= apos;
+   m1(self,info);
+  end;
  end;
 end;
 

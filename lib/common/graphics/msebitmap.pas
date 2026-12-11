@@ -1687,23 +1687,7 @@ begin
   result:= fsource.fbitmap.fsize;
  end;
 end;
-{
-procedure tmaskedbitmap.createmask(const acolormask: boolean);
-begin
- if fmask = nil then begin
-  fmask:= tbitmap.create(true,fgdifuncs);
-  with fmask do begin
-   fcolorforeground:= fmaskcolorforeground;
-   fcolorbackground:= fmaskcolorbackground;
-  end;
- end
- else begin
-  fmask.clear;
- end;
- fmask.monochrome:= not acolormask;
- exclude(fstate,pms_maskvalid);
-end;
-}
+
 procedure tmaskedbitmap.createmask(const akind: bitmapkindty);
 begin
  if fmask = nil then begin
@@ -1715,6 +1699,9 @@ begin
  end
  else begin
   fmask.clear; //todo: gray ???
+  if fmask.kind <> akind then begin
+   fmask.kind:= akind;  //stored image may have another mask kind than options
+  end;
  end;
 // fmask.monochrome:= not acolormask;
  exclude(fstate,pms_maskvalid);

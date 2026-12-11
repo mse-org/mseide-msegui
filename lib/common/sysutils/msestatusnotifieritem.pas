@@ -143,58 +143,68 @@ type
  pdbuspixelty = ^dbuspixelty;
 
 function bitmaptoiconpixmap(const abitmap: tmaskedbitmap): iconpixmapty;
+ //reads the pixels as they are, without changing kind or mask kind
 var
-  bmp1: tmaskedbitmap;
-  i1, x: int32;
-  idx: integer;
-  p1a: prgbtriplety;
-  p2: pcard8;
-begin
-  bmp1:= tmaskedbitmap.create(abitmap.kind);
-  try
-    bmp1.assign(abitmap);
-    bmp1.kind:= bmk_rgb;
-    
-    result.cx:= abitmap.width;
-    result.cy:= abitmap.height;
-    setlength(result.data, result.cx * result.cy * 4);
-    
-    if (result.cx > 0) and (result.cy > 0) then begin
-      idx := 0;
-      if bmp1.masked then begin
-        bmp1.graymask:= true;
-        for i1:= 0 to result.cy - 1 do begin
-          p1a:= bmp1.scanline[i1];
-          p2:= bmp1.mask.scanline[i1];
-          for x := 0 to result.cx - 1 do begin
-            // Strictly order byte-by-byte into the variant buffer array
-            result.data[idx]   := p2^;        // Alpha
-            result.data[idx+1] := p1a^.red;   // Red
-            result.data[idx+2] := p1a^.green; // Green
-            result.data[idx+3] := p1a^.blue;  // Blue
-            inc(idx, 4);
-            inc(p1a);
-            inc(p2);
-          end;
-        end;
-      end
-      else begin
-        for i1:= 0 to result.cy - 1 do begin
-          p1a:= bmp1.scanline[i1];
-          for x := 0 to result.cx - 1 do begin
-            result.data[idx]   := $ff;        // Fully Opaque Alpha
-            result.data[idx+1] := p1a^.red;   // Red
-            result.data[idx+2] := p1a^.green; // Green
-            result.data[idx+3] := p1a^.blue;  // Blue
-            inc(idx, 4);
-            inc(p1a);
-          end;
-        end;
-      end;
-    end;
-  finally
-    bmp1.free;
+ x,y,idx: int32;
+ c1,c2: colorty;
+ a1: card8;
+ m1: tbitmap;
+ hasmask: boolean;
+
+ function toalpha(const acolor: colorty; const akind: bitmapkindty): card8;
+ begin
+  if akind = bmk_mono then begin
+   if acolor = cl_1 then begin
+    result:= $ff;
+   end
+   else begin
+    result:= 0;
+   end;
+  end
+  else begin
+   result:= (acolor shr 8) and $ff; //gray: all channels equal, rgb: green
   end;
+ end;
+
+begin
+ result.cx:= abitmap.width;
+ result.cy:= abitmap.height;
+ setlength(result.data,result.cx*result.cy*4);
+ if (result.cx <= 0) or (result.cy <= 0) then begin
+  exit;
+ end;
+ hasmask:= abitmap.masked;
+ m1:= nil;
+ if hasmask then begin
+  m1:= abitmap.mask;
+  hasmask:= (m1 <> nil) and (m1.width = result.cx) and (m1.height = result.cy);
+ end;
+ idx:= 0;
+ for y:= 0 to result.cy-1 do begin
+  for x:= 0 to result.cx-1 do begin
+   c1:= abitmap.pixel[makepoint(x,y)];
+   if abitmap.kind = bmk_mono then begin
+    if c1 = cl_1 then begin
+     c1:= $ffffff;
+    end
+    else begin
+     c1:= 0;
+    end;
+   end;
+   if hasmask then begin
+    c2:= m1.pixel[makepoint(x,y)];
+    a1:= toalpha(c2,m1.kind);
+   end
+   else begin
+    a1:= $ff;
+   end;
+   result.data[idx]:= a1;                    //alpha
+   result.data[idx+1]:= (c1 shr 16) and $ff; //red
+   result.data[idx+2]:= (c1 shr 8) and $ff;  //green
+   result.data[idx+3]:= c1 and $ff;          //blue
+   inc(idx,4);
+  end;
+ end;
 end;
 
 const
@@ -208,8 +218,8 @@ const
 '  <property name="Title" type="s" access="read"/>'+lineend+
 '  <property name="Status" type="s" access="read"/>'+lineend+
 '  <property name="WindowId" type="i" access="read"/>'+lineend+
-//'  <property name="IconThemePath" type="s" access="read"/>'+lineend+
-//'  <property name="Menu" type="o" access="read"/>'+lineend+
+'  <property name="IconThemePath" type="s" access="read"/>'+lineend+
+'  <property name="Menu" type="o" access="read"/>'+lineend+
 //'  <property name="ItemIsMenu" type="b" access="read"/>'+lineend+
 '  <property name="IconName" type="s" access="read"/>'+lineend+
 '  <property name="IconPixmap" type="a(iiay)" access="read"/>'+lineend+
@@ -271,10 +281,10 @@ const
 const
  interfacestart: array[desktopkindty] of string = (
   '','org.freedesktop.','org.kde.');
-
 constructor tstatusnotifieritem.create();
 begin
  inherited create(nil);
+ fstatus:= 'Active';
 // checkdesktop();
 end;
 
@@ -424,12 +434,19 @@ end;
 
 procedure tstatusnotifieritem.propertiesget(var props: dictentryarty);
 begin
- setlength(props, 1);
- 
+ setlength(props,3);
  with props[0] do begin
   name:= 'ToolTip';
   setvariantvalue(@ftooltip,itemtypeinfo(typeinfo(tooltipinfoarty)),
                                                            value,[vf_var]);
+ end;
+ with props[1] do begin
+  name:= 'Menu';
+  setvariantvalue('/NO_DBUSMENU',value,[vf_objpath,vf_var]);   //no dbusmenu
+ end;
+ with props[2] do begin
+  name:= 'IconThemePath';
+  setvariantvalue('',value,[vf_var]);
  end;
 end;
 
@@ -439,6 +456,16 @@ begin
  if aname = 'ToolTip' then begin
   setvariantvalue(@ftooltip,itemtypeinfo(typeinfo(tooltipinfoarty)),
                                                            avalue,[vf_var]);
+ end
+ else begin
+  if aname = 'Menu' then begin
+   setvariantvalue('/NO_DBUSMENU',avalue,[vf_objpath,vf_var]);
+  end
+  else begin
+   if aname = 'IconThemePath' then begin
+    setvariantvalue('',avalue,[vf_var]);
+   end;
+  end;
  end;
 end;
 
@@ -469,35 +496,33 @@ begin
  end;
 end;
 
-procedure tstatusnotifieritem.contextmenu(const amessage: pdbusmessage; 
-                                          const adata: pointer; var ahandled: boolean);
+procedure tstatusnotifieritem.contextmenu(const amessage: pdbusmessage;
+                    const adata: pointer; var ahandled: boolean);
 var
-  apos: pointty;
+ x,y: int32;
 begin
-  ahandled := false; 
-  
+ if fservice.dbusreadmessage(amessage,[dbt_int32,dbt_int32],[@x,@y]) then begin
+  fservice.dbusreply(amessage,[]);       //the caller waits for a reply
   if assigned(foncontextmenu) then begin
-    apos.x := 0; 
-    apos.y := 0;
-    foncontextmenu(self, apos); // Transmits execution out to msetraywidget
+   foncontextmenu(self,mp(x,y));
   end;
+  ahandled:= true;
+ end;
 end;
 
-procedure tstatusnotifieritem.activate(const amessage: pdbusmessage; 
-                                      const adata: pointer; var ahandled: boolean);
+procedure tstatusnotifieritem.activate(const amessage: pdbusmessage;
+                    const adata: pointer; var ahandled: boolean);
 var
-  apos: pointty;
+ x,y: int32;
 begin
-  ahandled := false; 
-  
+ if fservice.dbusreadmessage(amessage,[dbt_int32,dbt_int32],[@x,@y]) then begin
+  fservice.dbusreply(amessage,[]);       //the caller waits for a reply
   if assigned(fonactivate) then begin
-    apos.x := 0; 
-    apos.y := 0;
-    fonactivate(self, apos);
+   fonactivate(self,mp(x,y));
   end;
-
+  ahandled:= true;
+ end;
 end;
-
 
 procedure tstatusnotifieritem.secondaryactivate(const amessage: pdbusmessage;
                const adata: pointer; var ahandled: boolean);
@@ -564,17 +589,7 @@ begin
   setlength(ficonpixmap, 1);
   
   ficonpixmap[0] := bitmaptoiconpixmap(avalue);
-  
-    if active then begin
-    fservice.dbuscallmethod(
-      interfacestart[fdesktopkind] + 'StatusNotifierItem', // Interface
-      getpath(),                                          // Object Path
-      'org.freedesktop.DBus.Properties',                  // Property Interface
-      'PropertiesChanged',                                // Standard refresh trigger
-      variantvalue('NewIcon'),                            // Tell it the Icon updated
-      [], []
-    );
-  end;
+  propchangesignal('NewIcon');
 end;
 
 procedure tstatusnotifieritem.setIconPixmap(const avalue: iconpixmaparty);
