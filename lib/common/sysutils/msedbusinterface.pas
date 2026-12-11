@@ -473,6 +473,9 @@ type
                          const aname: string; const atext: string): boolean;
    function dbussignal(const path,iface,name: string;
                                const params: array of variantvaluety): boolean;
+   function dbussend(const amessage: pdbusmessage): boolean;
+                      //sends and flushes, caller keeps the reference
+   property connection: pdbusconnection read fconn;
    property dbusid: string read fbusid;
    property dbusname: string read fbusname;
  end;
@@ -2427,6 +2430,14 @@ begin
  m1:= dbus_message_new_error(amessage,pchar(aname),pointer(atext));
  result:= dbus_connection_send(fconn,m1,nil) <> 0;
  dbus_message_unref(m1);
+end;
+
+function tdbusservice.dbussend(const amessage: pdbusmessage): boolean;
+begin
+ result:= (fconn <> nil) and (dbus_connection_send(fconn,amessage,nil) <> 0);
+ if result then begin
+  dbus_connection_flush(fconn);
+ end;
 end;
 
 function tdbusservice.dbussignal(const path: string; const iface: string;

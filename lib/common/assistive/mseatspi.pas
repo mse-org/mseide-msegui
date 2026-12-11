@@ -1,0 +1,1820 @@
+{ MSEgui Copyright (c) 2026 by Martin Schreiber
+
+    See the file COPYING.MSE, included in this distribution,
+    for details about the copyright.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+}
+{ AT-SPI2 bridge: publishes the MSEgui widgets on the accessibility bus so
+  that screen readers like Orca can read them. Works with X11 and Wayland,
+  it only needs libdbus.
+
+  atspienable() must be called when the application is running (for example
+  from a timer). It
+   - connects to the accessibility bus,
+   - serves the application root and the widgets on demand,
+   - announces the application to the AT-SPI registry,
+   - installs itself as assistiveserver (a previously installed server, for
+     example a tassistivehandler, keeps getting all events).
+
+  Step 2: Accessible, Component, Text (read only), Application, events for
+  focus, window activation and caret movement. }
+unit mseatspi;
+{$ifdef FPC}{$mode objfpc}{$h+}{$interfaces corba}{$endif}
+{$R-}{$Q-}
+interface
+uses
+ msetypes,msestrings;
+
+function atspienable(): boolean;     //true if ok
+procedure atspidisable();
+function atspienabled(): boolean;
+function atspilasterror(): string;
+
+var
+ atspidebug: boolean = false;      //writeln of events and requests
+
+implementation
+uses
+ classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
+ mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
+ msemenuwidgets,msegrids,msesimplewidgets;
+
+const
+ atspiregistry = 'org.a11y.atspi.Registry';
+ atspirootpath = '/org/a11y/atspi/accessible/root';
+ atspinullpath = '/org/a11y/atspi/null';
+ atspipathprefix = '/org/a11y/atspi/accessible/';
+ ifaccessible = 'org.a11y.atspi.Accessible';
+ ifcomponent = 'org.a11y.atspi.Component';
+ iftext = 'org.a11y.atspi.Text';
+ ifapplication = 'org.a11y.atspi.Application';
+ ifprops = 'org.freedesktop.DBus.Properties';
+ ifeventobject = 'org.a11y.atspi.Event.Object';
+ ifeventwindow = 'org.a11y.atspi.Event.Window';
+
+ //AtspiRole
+ role_entry = 79;
+ role_filler = 20;
+ role_frame = 23;
+ role_label = 29;
+ role_menu = 33;
+ role_panel = 39;
+ role_push_button = 43;
+ role_table = 55;
+ role_application = 75;
+
+ //AtspiStateType
+ state_active = 1;
+ state_editable = 7;
+ state_enabled = 8;
+ state_focusable = 11;
+ state_focused = 12;
+ state_opaque = 19;
+ state_sensitive = 24;
+ state_showing = 25;
+ state_single_line = 26;
+ state_visible = 30;
+
+type
+ tatspiobject = class;
+
+ //helps to find out when a widget is destroyed
+ twidgetwatcher = class(tcomponent)
+  private
+   fowner: tatspiobject;
+  protected
+   procedure notification(acomponent: tcomponent;
+                                          operation: toperation); override;
+ end;
+
+ treply = record
+  msg: pdbusmessage;
+  iter: dbusmessageiter;
+ end;
+
+ tatspiobject = class(tdbusobject)
+  private
+   fwidget: twidget;
+   fid: int32;
+   fisroot: boolean;
+   fwatcher: twidgetwatcher;
+   fhastext: boolean;
+   fiscomponent: boolean;
+   function defunct(): boolean;
+   function getobjectpath(): string;
+   function checkalive(const amessage: pdbusmessage): boolean;
+   function parentobject(): tatspiobject;
+   function childcount(): int32;
+   function childobject(const aindex: int32): tatspiobject;
+   function indexinparent(): int32;
+   function accname(): string;
+   function acctext(): msestring;
+   procedure replyref(const amessage: pdbusmessage; const aobj: tatspiobject);
+   procedure replyvariantstring(const amessage: pdbusmessage;
+                                                       const avalue: string);
+   procedure replyvariantint(const amessage: pdbusmessage;
+                                                       const avalue: int32);
+   procedure replyvariantref(const amessage: pdbusmessage;
+                                                  const aobj: tatspiobject);
+   //Properties
+   procedure h_propget(const amessage: pdbusmessage; const adata: pointer;
+                                                        var ahandled: boolean);
+   procedure h_propgetall(const amessage: pdbusmessage; const adata: pointer;
+                                                        var ahandled: boolean);
+   //Accessible
+   procedure h_getchildren(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getchildatindex(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getindexinparent(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getrole(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getrolename(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getstate(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getattributes(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getapplication(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getinterfaces(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   //Component
+   procedure h_getextents(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_contains(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_grabfocus(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getlayer(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   //Text
+   procedure h_gettext(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getcaretoffset(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getnselections(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_gettextatoffset(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+  protected
+   procedure registeritems(const sender: idbusservice); override;
+   function getpath(): string; override;
+  public
+   constructor create(const aservice: tdbusservice; const awidget: twidget;
+                                                  const aid: int32);
+   destructor destroy(); override;
+   property widget: twidget read fwidget;
+   property objectpath: string read getobjectpath;
+ end;
+
+ tatspiserver = class(tobject,iassistiveserver)
+  private
+   fnext: iassistiveserver;
+   fsess: tdbusservice;
+   fa11y: tdbusservice;
+   froot: tatspiobject;
+   fobjects: array of tatspiobject;
+   fnextid: int32;
+   fdesktopname: string;
+   fdesktoppath: string;
+   flasterror: string;
+   function connectbus(): boolean;
+   function register(): boolean;
+  public
+   constructor create();
+   destructor destroy(); override;
+   function start(): boolean;
+   procedure stop();
+   function objectforwidget(const awidget: twidget): tatspiobject;
+   procedure widgetdestroyed(const aobj: tatspiobject);
+   procedure emitevent(const aobj: tatspiobject; const ainterface: string;
+                const amember: string; const adetail: string;
+                                                 const d1,d2: int32);
+   property service: tdbusservice read fa11y;
+   property root: tatspiobject read froot;
+    //iassistiveserver
+   procedure doapplicationactivated();
+   procedure doapplicationdeactivated();
+   procedure dowindowactivated(const sender: iassistiveclient);
+   procedure dowindowdeactivated(const sender: iassistiveclient);
+   procedure dowindowclosed(const sender: iassistiveclient);
+   procedure doenter(const sender: iassistiveclient);
+   procedure doactivate(const sender: iassistiveclient);
+   procedure dodeactivate(const sender: iassistiveclient);
+   procedure doclientmouseevent(const sender: iassistiveclient;
+                                          const info: mouseeventinfoty);
+   procedure dofocuschanged(const sender: iassistiveclient;
+                                const oldwidget,newwidget: iassistiveclient);
+   procedure dokeydown(const sender: iassistiveclient;
+                                        const info: keyeventinfoty);
+   procedure dochange(const sender: iassistiveclient);
+   procedure dodbvaluechanged(const sender: iassistiveclientdata);
+   procedure dodataentered(const sender: iassistiveclientdata);
+   procedure docellevent(const sender: iassistiveclientgrid;
+                                      const info: celleventinfoty);
+   procedure dogridbordertouched(const sender: iassistiveclientgrid;
+                                       const adirection: graphicdirectionty);
+   procedure doeditcharenter(const sender: iassistiveclientedit;
+                                                const achar: msestring);
+   procedure doeditchardelete(const sender: iassistiveclientedit;
+                                                const achar: msestring);
+   procedure doeditwithdrawn(const sender: iassistiveclientedit);
+   procedure doeditindexmoved(const sender: iassistiveclientedit;
+                                                const aindex: int32);
+   procedure doeditinputmodeset(const sender: iassistiveclientedit;
+                                                const amode: editinputmodety);
+   procedure doedittextblock(const sender: iassistiveclientedit;
+                    const amode: edittextblockmodety; const atext: msestring);
+   procedure donavigbordertouched(const sender: iassistiveclient;
+                                       const adirection: graphicdirectionty);
+   procedure dotabordertouched(const sender: iassistiveclient;
+                                                        const adown: boolean);
+   procedure doactionexecute(const sender: iassistiveclient;
+                            const senderobj: tobject; const info: actioninfoty);
+   procedure doitementer(const sender: iassistiveclient;
+                            const items: shapeinfoarty; const aindex: integer);
+   procedure domenuactivated(const sender: iassistiveclientmenu);
+   procedure doitementer(const sender: iassistiveclientmenu;
+                         const items: menucellinfoarty; const aindex: integer);
+   procedure dodatasetevent(const sender: iassistiveclient;
+                const akind: assistivedbeventkindty;
+                                  const adataset: pointer);
+ end;
+
+var
+ server: tatspiserver;
+ lasterror: string;
+
+procedure dbg(const atext: string);
+begin
+ if atspidebug then begin
+  writeln('atspi: ',atext);
+  flush(output);
+ end;
+end;
+
+//raw message helpers
+
+function newreply(const acall: pdbusmessage; out r: treply): boolean;
+begin
+ r.msg:= dbus_message_new_method_return(acall);
+ result:= r.msg <> nil;
+ if result then begin
+  dbus_message_iter_init_append(r.msg,@r.iter);
+ end;
+end;
+
+procedure sendreply(const aservice: tdbusservice; var r: treply);
+begin
+ if r.msg <> nil then begin
+  aservice.dbussend(r.msg);
+  dbus_message_unref(r.msg);
+  r.msg:= nil;
+ end;
+end;
+
+procedure appendstring(var it: dbusmessageiter; const avalue: string);
+var
+ pc: pcchar;
+begin
+ if avalue = '' then begin
+  pc:= pcchar(pchar(''));
+ end
+ else begin
+  pc:= pcchar(pchar(avalue));
+ end;
+ dbus_message_iter_append_basic(@it,DBUS_TYPE_STRING,@pc);
+end;
+
+procedure appendobjectpath(var it: dbusmessageiter; const avalue: string);
+var
+ pc: pcchar;
+begin
+ pc:= pcchar(pchar(avalue));
+ dbus_message_iter_append_basic(@it,DBUS_TYPE_OBJECT_PATH,@pc);
+end;
+
+procedure appendint(var it: dbusmessageiter; const avalue: int32);
+var
+ i1: int32;
+begin
+ i1:= avalue;
+ dbus_message_iter_append_basic(@it,DBUS_TYPE_INT32,@i1);
+end;
+
+procedure appenduint(var it: dbusmessageiter; const avalue: card32);
+var
+ c1: card32;
+begin
+ c1:= avalue;
+ dbus_message_iter_append_basic(@it,DBUS_TYPE_UINT32,@c1);
+end;
+
+procedure appendbool(var it: dbusmessageiter; const avalue: boolean);
+var
+ b1: dbus_bool_t;
+begin
+ if avalue then begin
+  b1:= 1;
+ end
+ else begin
+  b1:= 0;
+ end;
+ dbus_message_iter_append_basic(@it,DBUS_TYPE_BOOLEAN,@b1);
+end;
+
+procedure appendref(var it: dbusmessageiter; const aname,apath: string);
+var
+ sub: dbusmessageiter;
+begin
+ dbus_message_iter_open_container(@it,DBUS_TYPE_STRUCT,nil,@sub);
+ appendstring(sub,aname);
+ appendobjectpath(sub,apath);
+ dbus_message_iter_close_container(@it,@sub);
+end;
+
+function argint(const amessage: pdbusmessage; const aindex: int32;
+                                                    out avalue: int32): boolean;
+var
+ it: dbusmessageiter;
+ i1: int32;
+ c1: cint;
+begin
+ result:= false;
+ avalue:= 0;
+ if dbus_message_iter_init(amessage,@it) <> 0 then begin
+  for i1:= 1 to aindex do begin
+   if dbus_message_iter_next(@it) = 0 then begin
+    exit;
+   end;
+  end;
+  c1:= dbus_message_iter_get_arg_type(@it);
+  if (c1 = DBUS_TYPE_INT32) or (c1 = DBUS_TYPE_UINT32) then begin
+   dbus_message_iter_get_basic(@it,@avalue);
+   result:= true;
+  end;
+ end;
+end;
+
+function argstring(const amessage: pdbusmessage; const aindex: int32): string;
+var
+ it: dbusmessageiter;
+ i1: int32;
+ pc: pcchar;
+begin
+ result:= '';
+ if dbus_message_iter_init(amessage,@it) <> 0 then begin
+  for i1:= 1 to aindex do begin
+   if dbus_message_iter_next(@it) = 0 then begin
+    exit;
+   end;
+  end;
+  if dbus_message_iter_get_arg_type(@it) = DBUS_TYPE_STRING then begin
+   pc:= nil;
+   dbus_message_iter_get_basic(@it,@pc);
+   if pc <> nil then begin
+    result:= pchar(pc);
+   end;
+  end;
+ end;
+end;
+
+function utf8(const avalue: msestring): string;
+begin
+ result:= stringtoutf8ansi(avalue);
+end;
+
+//widget information
+
+function ac(const w: twidget): iassistiveclient;
+begin
+ result:= w;
+end;
+
+function widgetcaption(const w: twidget): msestring;
+var
+ i1: int32;
+begin
+ if w is tcustombutton then begin
+  result:= tcustombutton(w).caption;
+ end
+ else begin
+  if w is tcustomlabel then begin
+   result:= tcustomlabel(w).caption;
+  end
+  else begin
+   result:= ac(w).getassistivecaption();
+  end;
+ end;
+ for i1:= length(result) downto 1 do begin       //remove hotkey markers
+  if result[i1] = '&' then begin
+   delete(result,i1,1);
+  end;
+ end;
+end;
+
+function widgetrole(const w: twidget): card32;
+var
+ fl: assistiveflagsty;
+begin
+ fl:= ac(w).getassistiveflags();
+ if asf_toplevel in fl then begin
+  result:= role_frame;
+ end
+ else begin
+  if (asf_button in fl) or (w is tcustombutton) then begin
+   result:= role_push_button;
+  end
+  else begin
+   if asf_textedit in fl then begin
+    result:= role_entry;
+   end
+   else begin
+    if (asf_grid in fl) or (asf_widgetgrid in fl) then begin
+     result:= role_table;
+    end
+    else begin
+     if asf_menu in fl then begin
+      result:= role_menu;
+     end
+     else begin
+      if (asf_dispwidget in fl) or
+         (w is tcustomlabel) or
+         ((w.widgetcount = 0) and (widgetcaption(w) <> '')) then begin
+       result:= role_label;
+      end
+      else begin
+       if w.widgetcount > 0 then begin
+        result:= role_panel;
+       end
+       else begin
+        result:= role_filler;
+       end;
+      end;
+     end;
+    end;
+   end;
+  end;
+ end;
+end;
+
+function rolename(const arole: card32): string;
+begin
+ case arole of
+  role_entry: result:= 'text';
+  role_frame: result:= 'frame';
+  role_label: result:= 'label';
+  role_menu: result:= 'menu';
+  role_panel: result:= 'panel';
+  role_push_button: result:= 'push button';
+  role_table: result:= 'table';
+  role_application: result:= 'application';
+  else result:= 'filler';
+ end;
+end;
+
+procedure setstatebit(var states: array of card32; const abit: int32);
+begin
+ states[abit shr 5]:= states[abit shr 5] or (card32(1) shl (abit and 31));
+end;
+
+procedure widgetstates(const w: twidget; var states: array of card32);
+var
+ fl: assistiveflagsty;
+begin
+ states[0]:= 0;
+ states[1]:= 0;
+ fl:= ac(w).getassistiveflags();
+ if not (asf_disabled in fl) then begin
+  setstatebit(states,state_enabled);
+  setstatebit(states,state_sensitive);
+ end;
+ if w.canfocus() then begin
+  setstatebit(states,state_focusable);
+ end;
+ if asf_focused in fl then begin
+  setstatebit(states,state_focused);
+ end;
+ if w.showing then begin
+  setstatebit(states,state_showing);
+  setstatebit(states,state_visible);
+ end;
+ setstatebit(states,state_opaque);
+ if (asf_toplevel in fl) and (w.window = application.activewindow) then begin
+  setstatebit(states,state_active);
+ end;
+ if asf_textedit in fl then begin
+  setstatebit(states,state_single_line);
+  if not (asf_readonly in fl) then begin
+   setstatebit(states,state_editable);
+  end;
+ end;
+end;
+
+function applicationname(): string;
+begin
+ result:= extractfilename(paramstr(0));
+end;
+
+{ twidgetwatcher }
+
+procedure twidgetwatcher.notification(acomponent: tcomponent;
+                                                   operation: toperation);
+begin
+ inherited;
+ if (operation = opremove) and (fowner <> nil) and
+                                (acomponent = fowner.fwidget) then begin
+  fowner.fwidget:= nil;                  //object is defunct from now on
+ end;
+end;
+
+{ tatspiobject }
+
+constructor tatspiobject.create(const aservice: tdbusservice;
+                            const awidget: twidget; const aid: int32);
+begin
+ fwidget:= awidget;
+ fid:= aid;
+ fisroot:= awidget = nil;
+ if fwidget <> nil then begin
+  fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
+  fiscomponent:= true;
+  fwatcher:= twidgetwatcher.create(nil);
+  fwatcher.fowner:= self;
+  fwidget.freenotification(fwatcher);
+ end;
+ inherited create(aservice);               //registers the handlers
+end;
+
+destructor tatspiobject.destroy();
+begin
+ if fwatcher <> nil then begin
+  fwatcher.fowner:= nil;
+  fwatcher.free();
+ end;
+ inherited;
+end;
+
+function tatspiobject.defunct(): boolean;
+begin
+ result:= not fisroot and (fwidget = nil);
+end;
+
+function tatspiobject.getobjectpath(): string;
+begin
+ if fisroot then begin
+  result:= atspirootpath;
+ end
+ else begin
+  result:= atspipathprefix+inttostr(fid);
+ end;
+end;
+
+function tatspiobject.getpath(): string;
+begin
+ result:= copy(getobjectpath(),2,maxint);       //without leading '/'
+end;
+
+function tatspiobject.checkalive(const amessage: pdbusmessage): boolean;
+begin
+ result:= not defunct();
+ if not result then begin
+  fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownObject',
+                                                      'Object is defunct');
+ end;
+end;
+
+function tatspiobject.parentobject(): tatspiobject;
+var
+ w: twidget;
+begin
+ result:= nil;
+ if not fisroot and (fwidget <> nil) then begin
+  w:= fwidget.parentwidget;
+  if (w = nil) or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
+   result:= server.root;
+  end
+  else begin
+   result:= server.objectforwidget(w);
+  end;
+ end;
+end;
+
+function tatspiobject.childcount(): int32;
+var
+ i1: int32;
+ w: twidget;
+begin
+ result:= 0;
+ if fisroot then begin
+  for i1:= 0 to application.windowcount-1 do begin
+   w:= application.windows[i1].owner;
+   if (w <> nil) and w.visible and w.ownswindow() then begin
+    inc(result);
+   end;
+  end;
+ end
+ else begin
+  if fwidget <> nil then begin
+   result:= fwidget.widgetcount;
+  end;
+ end;
+end;
+
+function tatspiobject.childobject(const aindex: int32): tatspiobject;
+var
+ i1,i2: int32;
+ w: twidget;
+begin
+ result:= nil;
+ if (aindex >= 0) then begin
+  if fisroot then begin
+   i2:= 0;
+   for i1:= 0 to application.windowcount-1 do begin
+    w:= application.windows[i1].owner;
+    if (w <> nil) and w.visible and w.ownswindow() then begin
+     if i2 = aindex then begin
+      result:= server.objectforwidget(w);
+      exit;
+     end;
+     inc(i2);
+    end;
+   end;
+  end
+  else begin
+   if (fwidget <> nil) and (aindex < fwidget.widgetcount) then begin
+    result:= server.objectforwidget(fwidget.widgets[aindex]);
+   end;
+  end;
+ end;
+end;
+
+function tatspiobject.indexinparent(): int32;
+var
+ i1,i2: int32;
+ w,w1: twidget;
+begin
+ result:= -1;
+ if (fwidget <> nil) then begin
+  w:= fwidget.parentwidget;
+  if (w = nil) or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
+   i2:= 0;
+   for i1:= 0 to application.windowcount-1 do begin
+    w1:= application.windows[i1].owner;
+    if (w1 <> nil) and w1.visible and w1.ownswindow() then begin
+     if w1 = fwidget then begin
+      result:= i2;
+      exit;
+     end;
+     inc(i2);
+    end;
+   end;
+  end
+  else begin
+   for i1:= 0 to w.widgetcount-1 do begin
+    if w.widgets[i1] = fwidget then begin
+     result:= i1;
+     exit;
+    end;
+   end;
+  end;
+ end;
+end;
+
+function tatspiobject.accname(): string;
+var
+ s1: msestring;
+begin
+ if fisroot then begin
+  result:= applicationname();
+ end
+ else begin
+  s1:= '';
+  if fwidget <> nil then begin
+   s1:= widgetcaption(fwidget);
+   if s1 = '' then begin
+    s1:= ac(fwidget).getassistivename();
+   end;
+  end;
+  result:= utf8(s1);
+ end;
+end;
+
+function tatspiobject.acctext(): msestring;
+begin
+ result:= '';
+ if fwidget <> nil then begin
+  result:= ac(fwidget).getassistivetext();
+ end;
+end;
+
+procedure tatspiobject.registeritems(const sender: idbusservice);
+begin
+ sender.registermethodhandler(
+        'org.freedesktop.DBus.Introspectable','Introspect',[],@introspect,nil);
+ sender.registermethodhandler(ifprops,'Get',[dbt_string,dbt_string],
+                                                          @h_propget,nil);
+ sender.registermethodhandler(ifprops,'GetAll',[dbt_string],
+                                                          @h_propgetall,nil);
+ sender.registermethodhandler(ifaccessible,'GetChildren',[],
+                                                          @h_getchildren,nil);
+ sender.registermethodhandler(ifaccessible,'GetChildAtIndex',[dbt_int32],
+                                                      @h_getchildatindex,nil);
+ sender.registermethodhandler(ifaccessible,'GetIndexInParent',[],
+                                                      @h_getindexinparent,nil);
+ sender.registermethodhandler(ifaccessible,'GetRole',[],@h_getrole,nil);
+ sender.registermethodhandler(ifaccessible,'GetRoleName',[],
+                                                          @h_getrolename,nil);
+ sender.registermethodhandler(ifaccessible,'GetLocalizedRoleName',[],
+                                                          @h_getrolename,nil);
+ sender.registermethodhandler(ifaccessible,'GetState',[],@h_getstate,nil);
+ sender.registermethodhandler(ifaccessible,'GetAttributes',[],
+                                                       @h_getattributes,nil);
+ sender.registermethodhandler(ifaccessible,'GetApplication',[],
+                                                      @h_getapplication,nil);
+ sender.registermethodhandler(ifaccessible,'GetInterfaces',[],
+                                                       @h_getinterfaces,nil);
+ if fiscomponent then begin
+  sender.registermethodhandler(ifcomponent,'GetExtents',[dbt_uint32],
+                                                         @h_getextents,nil);
+  sender.registermethodhandler(ifcomponent,'Contains',
+                      [dbt_int32,dbt_int32,dbt_uint32],@h_contains,nil);
+  sender.registermethodhandler(ifcomponent,'GrabFocus',[],@h_grabfocus,nil);
+  sender.registermethodhandler(ifcomponent,'GetLayer',[],@h_getlayer,nil);
+ end;
+ if fhastext then begin
+  sender.registermethodhandler(iftext,'GetText',[dbt_int32,dbt_int32],
+                                                           @h_gettext,nil);
+  sender.registermethodhandler(iftext,'GetCaretOffset',[],
+                                                      @h_getcaretoffset,nil);
+  sender.registermethodhandler(iftext,'GetNSelections',[],
+                                                      @h_getnselections,nil);
+  sender.registermethodhandler(iftext,'GetTextAtOffset',
+                  [dbt_int32,dbt_uint32],@h_gettextatoffset,nil);
+ end;
+end;
+
+procedure tatspiobject.replyref(const amessage: pdbusmessage;
+                                                  const aobj: tatspiobject);
+var
+ r: treply;
+begin
+ if newreply(amessage,r) then begin
+  if aobj <> nil then begin
+   appendref(r.iter,fservice.dbusid,aobj.objectpath);
+  end
+  else begin
+   appendref(r.iter,'',atspinullpath);
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.replyvariantstring(const amessage: pdbusmessage;
+                                                       const avalue: string);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('s'),@sub);
+  appendstring(sub,avalue);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.replyvariantint(const amessage: pdbusmessage;
+                                                       const avalue: int32);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('i'),@sub);
+  appendint(sub,avalue);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.replyvariantref(const amessage: pdbusmessage;
+                                                  const aobj: tatspiobject);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('(so)'),@sub);
+  if aobj <> nil then begin
+   appendref(sub,fservice.dbusid,aobj.objectpath);
+  end
+  else begin
+   appendref(sub,'',atspinullpath);
+  end;
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_propget(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ iface,name1: string;
+ s1: string;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ iface:= argstring(amessage,0);
+ name1:= argstring(amessage,1);
+ dbg('Get '+iface+'.'+name1+' of '+objectpath);
+ if iface = ifaccessible then begin
+  if name1 = 'Name' then begin
+   replyvariantstring(amessage,accname());
+  end
+  else begin
+   if name1 = 'Description' then begin
+    s1:= '';
+    if (fwidget <> nil) then begin
+     s1:= utf8(ac(fwidget).getassistivehint());
+    end;
+    replyvariantstring(amessage,s1);
+   end
+   else begin
+    if name1 = 'Parent' then begin
+     if fisroot then begin
+      replyvariantref(amessage,nil);
+     end
+     else begin
+      replyvariantref(amessage,parentobject());
+     end;
+    end
+    else begin
+     if name1 = 'ChildCount' then begin
+      replyvariantint(amessage,childcount());
+     end
+     else begin
+      if (name1 = 'Locale') or (name1 = 'AccessibleId') then begin
+       replyvariantstring(amessage,'');
+      end
+      else begin
+       fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownProperty',
+                                                              'Unknown '+name1);
+      end;
+     end;
+    end;
+   end;
+  end;
+ end
+ else begin
+  if (iface = ifapplication) and fisroot then begin
+   if name1 = 'ToolkitName' then begin
+    replyvariantstring(amessage,'MSEgui');
+   end
+   else begin
+    if name1 = 'Version' then begin
+     replyvariantstring(amessage,'1.0');
+    end
+    else begin
+     if name1 = 'AtspiVersion' then begin
+      replyvariantstring(amessage,'2.1');
+     end
+     else begin
+      if name1 = 'Id' then begin
+       replyvariantint(amessage,-1);
+      end
+      else begin
+       fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownProperty',
+                                                              'Unknown '+name1);
+      end;
+     end;
+    end;
+   end;
+  end
+  else begin
+   if (iface = iftext) and fhastext then begin
+    if name1 = 'CharacterCount' then begin
+     replyvariantint(amessage,length(acctext()));
+    end
+    else begin
+     if name1 = 'CaretOffset' then begin
+      replyvariantint(amessage,ac(fwidget).getassistivecaretindex());
+     end
+     else begin
+      fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownProperty',
+                                                             'Unknown '+name1);
+     end;
+    end;
+   end
+   else begin
+    fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownInterface',
+                                                       'Unknown '+iface);
+   end;
+  end;
+ end;
+end;
+
+procedure tatspiobject.h_propgetall(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if newreply(amessage,r) then begin             //empty a{sv}
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('{sv}'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getchildren(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+ i1: int32;
+ o1: tatspiobject;
+begin
+ dbg('getchildren of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('(so)'),@sub);
+  for i1:= 0 to childcount()-1 do begin
+   o1:= childobject(i1);
+   if o1 <> nil then begin
+    appendref(sub,fservice.dbusid,o1.objectpath);
+   end;
+  end;
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getchildatindex(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ i1: int32;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,i1) then begin
+  replyref(amessage,childobject(i1));
+ end
+ else begin
+  fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.InvalidArgs',
+                                                              'Bad index');
+ end;
+end;
+
+procedure tatspiobject.h_getindexinparent(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendint(r.iter,indexinparent());
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getrole(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ dbg('getrole of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  if fisroot then begin
+   appenduint(r.iter,role_application);
+  end
+  else begin
+   appenduint(r.iter,widgetrole(fwidget));
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getrolename(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  if fisroot then begin
+   appendstring(r.iter,rolename(role_application));
+  end
+  else begin
+   appendstring(r.iter,rolename(widgetrole(fwidget)));
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getstate(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+ states: array[0..1] of card32;
+ i1: int32;
+begin
+ dbg('getstate of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if fisroot then begin
+  states[0]:= 0;
+  states[1]:= 0;
+  setstatebit(states,state_enabled);
+  setstatebit(states,state_sensitive);
+  setstatebit(states,state_showing);
+  setstatebit(states,state_visible);
+ end
+ else begin
+  widgetstates(fwidget,states);
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('u'),@sub);
+  for i1:= 0 to 1 do begin
+   appenduint(sub,states[i1]);
+  end;
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getattributes(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if newreply(amessage,r) then begin             //empty a{ss}
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('{ss}'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getapplication(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+begin
+ ahandled:= true;
+ replyref(amessage,server.root);
+end;
+
+procedure tatspiobject.h_getinterfaces(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ dbg('getinterfaces of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('s'),@sub);
+  appendstring(sub,ifaccessible);
+  if fisroot then begin
+   appendstring(sub,ifapplication);
+  end;
+  if fiscomponent then begin
+   appendstring(sub,ifcomponent);
+  end;
+  if fhastext then begin
+   appendstring(sub,iftext);
+  end;
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getextents(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+ ctype: int32;
+ rect1,rect2: rectty;
+begin
+ dbg('getextents of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,ctype);
+ rect1:= fwidget.widgetscreenrect;               //screen
+ case ctype of
+  1: begin                                       //window
+   rect2:= fwidget.rootwidget.widgetscreenrect;
+   rect1.x:= rect1.x - rect2.x;
+   rect1.y:= rect1.y - rect2.y;
+  end;
+  2: begin                                       //parent
+   rect1:= fwidget.widgetrect;
+  end;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_STRUCT,nil,@sub);
+  appendint(sub,rect1.x);
+  appendint(sub,rect1.y);
+  appendint(sub,rect1.cx);
+  appendint(sub,rect1.cy);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_contains(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ x,y,ctype: int32;
+ rect1,rect2: rectty;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,x);
+ argint(amessage,1,y);
+ argint(amessage,2,ctype);
+ rect1:= fwidget.widgetscreenrect;
+ if ctype = 1 then begin
+  rect2:= fwidget.rootwidget.widgetscreenrect;
+  rect1.x:= rect1.x - rect2.x;
+  rect1.y:= rect1.y - rect2.y;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,pointinrect(makepoint(x,y),rect1));
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_grabfocus(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,fwidget.setfocus());
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getlayer(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if newreply(amessage,r) then begin
+  if fisroot or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
+   appenduint(r.iter,7);                         //ATSPI_LAYER_WINDOW
+  end
+  else begin
+   appenduint(r.iter,3);                         //ATSPI_LAYER_WIDGET
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_gettext(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ i1,i2: int32;
+ s1: msestring;
+begin
+ dbg('gettext of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,i1);
+ argint(amessage,1,i2);
+ s1:= acctext();
+ if (i2 < 0) or (i2 > length(s1)) then begin
+  i2:= length(s1);
+ end;
+ if i1 < 0 then begin
+  i1:= 0;
+ end;
+ if i1 > i2 then begin
+  i1:= i2;
+ end;
+ if newreply(amessage,r) then begin
+  appendstring(r.iter,utf8(copy(s1,i1+1,i2-i1)));
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getcaretoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendint(r.iter,ac(fwidget).getassistivecaretindex());
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getnselections(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if newreply(amessage,r) then begin
+  appendint(r.iter,0);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_gettextatoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ off,kind,i1,i2: int32;
+ s1: msestring;
+
+ function isword(const ch: msechar): boolean;
+ begin
+  result:= (ch <> ' ') and (ch <> #9);
+ end;
+
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,off);
+ argint(amessage,1,kind);
+ s1:= acctext();
+ if off < 0 then begin
+  off:= 0;
+ end;
+ if off > length(s1) then begin
+  off:= length(s1);
+ end;
+ case kind of
+  0: begin                                       //character
+   i1:= off;
+   i2:= off+1;
+   if i2 > length(s1) then begin
+    i2:= length(s1);
+   end;
+   if i1 > i2 then begin
+    i1:= i2;
+   end;
+  end;
+  1: begin                                       //word
+   i1:= off;
+   while (i1 > 0) and isword(s1[i1]) do begin    //s1[i1] is char at i1-1
+    dec(i1);
+   end;
+   i2:= off;
+   while (i2 < length(s1)) and isword(s1[i2+1]) do begin
+    inc(i2);
+   end;
+  end;
+  else begin                                     //line, sentence: whole text
+   i1:= 0;
+   i2:= length(s1);
+  end;
+ end;
+ if newreply(amessage,r) then begin
+  appendstring(r.iter,utf8(copy(s1,i1+1,i2-i1)));
+  appendint(r.iter,i1);
+  appendint(r.iter,i2);
+  sendreply(fservice,r);
+ end;
+end;
+
+{ tatspiserver }
+
+constructor tatspiserver.create();
+begin
+ fnextid:= 1;
+end;
+
+destructor tatspiserver.destroy();
+begin
+ stop();
+ inherited;
+end;
+
+function tatspiserver.connectbus(): boolean;
+var
+ addr: string;
+begin
+ result:= false;
+ addr:= '';
+ fsess:= tdbusservice.create();
+ if not fsess.connect() then begin
+  flasterror:= 'session bus: '+dbuslasterror;
+  exit;
+ end;
+ if not fsess.dbuscallmethod('org.a11y.Bus','/org/a11y/bus','org.a11y.Bus',
+                         'GetAddress',[],[dbt_string],[@addr]) then begin
+  flasterror:= 'GetAddress: '+dbuslasterror;
+  exit;
+ end;
+ fa11y:= tdbusservice.create();
+ if not fa11y.connectaddress(addr) then begin
+  flasterror:= 'accessibility bus: '+dbuslasterror;
+  exit;
+ end;
+ result:= true;
+end;
+
+function tatspiserver.register(): boolean;
+var
+ m,m1: pdbusmessage;
+ it,sub,sub1: dbusmessageiter;
+ er: DBusError;
+ pc: pcchar;
+begin
+ result:= false;
+ m:= dbus_message_new_method_call(pcchar(atspiregistry),pcchar(atspirootpath),
+                                 pcchar('org.a11y.atspi.Socket'),pcchar('Embed'));
+ if m = nil then begin
+  flasterror:= 'no memory';
+  exit;
+ end;
+ dbus_message_iter_init_append(m,@it);
+ appendref(it,fa11y.dbusid,atspirootpath);
+ dbus_error_init(@er);
+ m1:= dbus_connection_send_with_reply_and_block(fa11y.connection,m,5000,@er);
+ dbus_message_unref(m);
+ if m1 = nil then begin
+  if er.message <> nil then begin
+   flasterror:= 'Embed: '+pchar(er.message);
+  end
+  else begin
+   flasterror:= 'Embed failed';
+  end;
+  dbus_error_free(@er);
+  exit;
+ end;
+ //reply: (so) reference of the desktop
+ fdesktopname:= '';
+ fdesktoppath:= atspinullpath;
+ if dbus_message_iter_init(m1,@it) <> 0 then begin
+  if dbus_message_iter_get_arg_type(@it) = DBUS_TYPE_STRUCT then begin
+   dbus_message_iter_recurse(@it,@sub);
+   pc:= nil;
+   dbus_message_iter_get_basic(@sub,@pc);
+   if pc <> nil then begin
+    fdesktopname:= pchar(pc);
+   end;
+   dbus_message_iter_next(@sub);
+   pc:= nil;
+   dbus_message_iter_get_basic(@sub,@pc);
+   if pc <> nil then begin
+    fdesktoppath:= pchar(pc);
+   end;
+  end;
+ end;
+ dbus_message_unref(m1);
+ result:= true;
+end;
+
+function tatspiserver.start(): boolean;
+begin
+ result:= false;
+ flasterror:= '';
+ if (fa11y <> nil) then begin
+  result:= true;
+  exit;
+ end;
+ try
+  if not connectbus() then begin
+   stop();
+   exit;
+ end;
+  froot:= tatspiobject.create(fa11y,nil,0);
+  setlength(fobjects,1);
+  fobjects[0]:= froot;
+  if not register() then begin
+   stop();
+   exit;
+  end;
+  fnext:= assistiveserver;                      //chain
+  assistiveserver:= self;
+  result:= true;
+ except
+  on e: exception do begin
+   flasterror:= e.message;
+   stop();
+  end;
+ end;
+end;
+
+procedure tatspiserver.stop();
+var
+ i1: int32;
+begin
+ if iassistiveserver(self) = assistiveserver then begin
+  assistiveserver:= fnext;
+ end;
+ fnext:= nil;
+ for i1:= 0 to high(fobjects) do begin
+  fobjects[i1].free();
+ end;
+ fobjects:= nil;
+ froot:= nil;
+ fa11y.free();
+ fa11y:= nil;
+ fsess.free();
+ fsess:= nil;
+end;
+
+function tatspiserver.objectforwidget(const awidget: twidget): tatspiobject;
+var
+ i1: int32;
+begin
+ result:= nil;
+ if awidget <> nil then begin
+  for i1:= 0 to high(fobjects) do begin
+   if fobjects[i1].widget = awidget then begin
+    result:= fobjects[i1];
+    exit;
+   end;
+  end;
+  if fa11y <> nil then begin
+   result:= tatspiobject.create(fa11y,awidget,fnextid);
+   inc(fnextid);
+   setlength(fobjects,length(fobjects)+1);
+   fobjects[high(fobjects)]:= result;
+  end;
+ end;
+end;
+
+procedure tatspiserver.widgetdestroyed(const aobj: tatspiobject);
+begin
+ //the object stays registered and answers with UnknownObject
+end;
+
+procedure tatspiserver.emitevent(const aobj: tatspiobject;
+               const ainterface: string; const amember: string;
+               const adetail: string; const d1,d2: int32);
+var
+ m: pdbusmessage;
+ it,sub: dbusmessageiter;
+ i1: int32;
+begin
+ if (aobj = nil) or (fa11y = nil) then begin
+  exit;
+ end;
+ dbg('event '+ainterface+'.'+amember+' '+adetail+' '+inttostr(d1)+
+                                                    ' from '+aobj.objectpath);
+ m:= dbus_message_new_signal(pcchar(aobj.objectpath),pcchar(ainterface),
+                                                            pcchar(amember));
+ if m = nil then begin
+  exit;
+ end;
+ dbus_message_iter_init_append(m,@it);
+ appendstring(it,adetail);
+ appendint(it,d1);
+ appendint(it,d2);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_VARIANT,pcchar('i'),@sub);
+ i1:= 0;
+ appendint(sub,i1);
+ dbus_message_iter_close_container(@it,@sub);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_ARRAY,pcchar('{sv}'),@sub);
+ dbus_message_iter_close_container(@it,@sub);
+ fa11y.dbussend(m);
+ dbus_message_unref(m);
+end;
+
+//iassistiveserver, events are forwarded to the previous server
+
+procedure tatspiserver.doapplicationactivated();
+begin
+ if fnext <> nil then begin
+  fnext.doapplicationactivated();
+ end;
+end;
+
+procedure tatspiserver.doapplicationdeactivated();
+begin
+ if fnext <> nil then begin
+  fnext.doapplicationdeactivated();
+ end;
+end;
+
+procedure tatspiserver.dowindowactivated(const sender: iassistiveclient);
+var
+ o1: tatspiobject;
+ w1: twidget;
+begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(sender.getassistivewidget()));
+  emitevent(o1,ifeventwindow,'Activate','',0,0);
+  emitevent(o1,ifeventobject,'StateChanged','active',1,0);
+  w1:= twidget(sender.getassistivewidget()).window.focusedwidget;
+  if w1 <> nil then begin                //announce the focused widget again
+   emitevent(objectforwidget(w1),ifeventobject,'StateChanged','focused',1,0);
+  end;
+ end;
+ if fnext <> nil then begin
+  fnext.dowindowactivated(sender);
+ end;
+end;
+
+procedure tatspiserver.dowindowdeactivated(const sender: iassistiveclient);
+var
+ o1: tatspiobject;
+begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(sender.getassistivewidget()));
+  emitevent(o1,ifeventwindow,'Deactivate','',0,0);
+  emitevent(o1,ifeventobject,'StateChanged','active',0,0);
+ end;
+ if fnext <> nil then begin
+  fnext.dowindowdeactivated(sender);
+ end;
+end;
+
+procedure tatspiserver.dowindowclosed(const sender: iassistiveclient);
+begin
+ if fnext <> nil then begin
+  fnext.dowindowclosed(sender);
+ end;
+end;
+
+procedure tatspiserver.doenter(const sender: iassistiveclient);
+begin
+ dbg('doenter');
+ if fnext <> nil then begin
+  fnext.doenter(sender);
+ end;
+end;
+
+procedure tatspiserver.doactivate(const sender: iassistiveclient);
+begin
+ if fnext <> nil then begin
+  fnext.doactivate(sender);
+ end;
+end;
+
+procedure tatspiserver.dodeactivate(const sender: iassistiveclient);
+begin
+ if fnext <> nil then begin
+  fnext.dodeactivate(sender);
+ end;
+end;
+
+procedure tatspiserver.doclientmouseevent(const sender: iassistiveclient;
+                                          const info: mouseeventinfoty);
+begin
+ if fnext <> nil then begin
+  fnext.doclientmouseevent(sender,info);
+ end;
+end;
+
+procedure tatspiserver.dofocuschanged(const sender: iassistiveclient;
+                                const oldwidget,newwidget: iassistiveclient);
+var
+ o1: tatspiobject;
+begin
+ dbg('dofocuschanged');
+ if (oldwidget <> nil) and (oldwidget.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(oldwidget.getassistivewidget()));
+  emitevent(o1,ifeventobject,'StateChanged','focused',0,0);
+ end;
+ if (newwidget <> nil) and (newwidget.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(newwidget.getassistivewidget()));
+  emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+ end;
+ if fnext <> nil then begin
+  fnext.dofocuschanged(sender,oldwidget,newwidget);
+ end;
+end;
+
+procedure tatspiserver.dokeydown(const sender: iassistiveclient;
+                                        const info: keyeventinfoty);
+begin
+ if fnext <> nil then begin
+  fnext.dokeydown(sender,info);
+ end;
+end;
+
+procedure tatspiserver.dochange(const sender: iassistiveclient);
+begin
+ if fnext <> nil then begin
+  fnext.dochange(sender);
+ end;
+end;
+
+procedure tatspiserver.dodbvaluechanged(const sender: iassistiveclientdata);
+begin
+ if fnext <> nil then begin
+  fnext.dodbvaluechanged(sender);
+ end;
+end;
+
+procedure tatspiserver.dodataentered(const sender: iassistiveclientdata);
+begin
+ if fnext <> nil then begin
+  fnext.dodataentered(sender);
+ end;
+end;
+
+procedure tatspiserver.docellevent(const sender: iassistiveclientgrid;
+                                      const info: celleventinfoty);
+begin
+ if fnext <> nil then begin
+  fnext.docellevent(sender,info);
+ end;
+end;
+
+procedure tatspiserver.dogridbordertouched(const sender: iassistiveclientgrid;
+                                       const adirection: graphicdirectionty);
+begin
+ if fnext <> nil then begin
+  fnext.dogridbordertouched(sender,adirection);
+ end;
+end;
+
+procedure tatspiserver.doeditcharenter(const sender: iassistiveclientedit;
+                                                const achar: msestring);
+begin
+ if fnext <> nil then begin
+  fnext.doeditcharenter(sender,achar);
+ end;
+end;
+
+procedure tatspiserver.doeditchardelete(const sender: iassistiveclientedit;
+                                                const achar: msestring);
+begin
+ if fnext <> nil then begin
+  fnext.doeditchardelete(sender,achar);
+ end;
+end;
+
+procedure tatspiserver.doeditwithdrawn(const sender: iassistiveclientedit);
+begin
+ if fnext <> nil then begin
+  fnext.doeditwithdrawn(sender);
+ end;
+end;
+
+procedure tatspiserver.doeditindexmoved(const sender: iassistiveclientedit;
+                                                const aindex: int32);
+var
+ o1: tatspiobject;
+begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(sender.getassistivewidget()));
+  emitevent(o1,ifeventobject,'TextCaretMoved','',aindex,0);
+ end;
+ if fnext <> nil then begin
+  fnext.doeditindexmoved(sender,aindex);
+ end;
+end;
+
+procedure tatspiserver.doeditinputmodeset(const sender: iassistiveclientedit;
+                                                const amode: editinputmodety);
+begin
+ if fnext <> nil then begin
+  fnext.doeditinputmodeset(sender,amode);
+ end;
+end;
+
+procedure tatspiserver.doedittextblock(const sender: iassistiveclientedit;
+                    const amode: edittextblockmodety; const atext: msestring);
+begin
+ if fnext <> nil then begin
+  fnext.doedittextblock(sender,amode,atext);
+ end;
+end;
+
+procedure tatspiserver.donavigbordertouched(const sender: iassistiveclient;
+                                       const adirection: graphicdirectionty);
+begin
+ if fnext <> nil then begin
+  fnext.donavigbordertouched(sender,adirection);
+ end;
+end;
+
+procedure tatspiserver.dotabordertouched(const sender: iassistiveclient;
+                                                        const adown: boolean);
+begin
+ if fnext <> nil then begin
+  fnext.dotabordertouched(sender,adown);
+ end;
+end;
+
+procedure tatspiserver.doactionexecute(const sender: iassistiveclient;
+                            const senderobj: tobject; const info: actioninfoty);
+begin
+ if fnext <> nil then begin
+  fnext.doactionexecute(sender,senderobj,info);
+ end;
+end;
+
+procedure tatspiserver.doitementer(const sender: iassistiveclient;
+                            const items: shapeinfoarty; const aindex: integer);
+begin
+ if fnext <> nil then begin
+  fnext.doitementer(sender,items,aindex);
+ end;
+end;
+
+procedure tatspiserver.domenuactivated(const sender: iassistiveclientmenu);
+begin
+ if fnext <> nil then begin
+  fnext.domenuactivated(sender);
+ end;
+end;
+
+procedure tatspiserver.doitementer(const sender: iassistiveclientmenu;
+                         const items: menucellinfoarty; const aindex: integer);
+begin
+ if fnext <> nil then begin
+  fnext.doitementer(sender,items,aindex);
+ end;
+end;
+
+procedure tatspiserver.dodatasetevent(const sender: iassistiveclient;
+                const akind: assistivedbeventkindty;
+                                  const adataset: pointer);
+begin
+ if fnext <> nil then begin
+  fnext.dodatasetevent(sender,akind,adataset);
+ end;
+end;
+
+//public interface
+
+function atspienable(): boolean;
+begin
+ if server = nil then begin
+  server:= tatspiserver.create();
+ end;
+ result:= server.start();
+ if not result then begin
+  lasterror:= server.flasterror;
+ end;
+end;
+
+procedure atspidisable();
+begin
+ if server <> nil then begin
+  server.stop();
+ end;
+end;
+
+function atspienabled(): boolean;
+begin
+ result:= (server <> nil) and (server.service <> nil);
+end;
+
+function atspilasterror(): string;
+begin
+ result:= lasterror;
+end;
+
+finalization
+ server.free();
+end.
