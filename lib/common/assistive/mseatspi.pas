@@ -20,7 +20,9 @@
      example a tassistivehandler, keeps getting all events).
 
   Step 2: Accessible, Component, Text (read only), Application, events for
-  focus, window activation and caret movement. }
+  focus, window activation and caret movement.
+  Step 3: typing echo, check boxes, radio buttons, Action (buttons),
+  menu bars, popup menus and menu items (virtual objects without widget). }
 unit mseatspi;
 {$ifdef FPC}{$mode objfpc}{$h+}{$interfaces corba}{$endif}
 {$R-}{$Q-}
@@ -40,7 +42,7 @@ implementation
 uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
- msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetimer;
+ msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetimer;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -68,6 +70,12 @@ const
  role_radio_button = 44;
  role_table = 55;
  role_application = 75;
+ role_check_menu_item = 8;
+ role_menu_bar = 34;
+ role_menu_item = 35;
+ role_popup_menu = 41;
+ role_radio_menu_item = 45;
+ role_separator = 50;
 
  //AtspiStateType
  state_active = 1;
@@ -82,6 +90,9 @@ const
  state_showing = 25;
  state_single_line = 26;
  state_visible = 30;
+ state_expandable = 9;
+ state_selectable = 22;
+ state_selected = 23;
 
 type
  tatspiobject = class;
@@ -109,6 +120,8 @@ type
    fhastext: boolean;
    fiscomponent: boolean;
    fhasaction: boolean;
+   fitemindex: int32;       //>= 0: menu item of the menu widget fwidget
+   fchecked: boolean;       //last reported checked state of a menu item
    function defunct(): boolean;
    function getobjectpath(): string;
    function checkalive(const amessage: pdbusmessage): boolean;
@@ -116,6 +129,11 @@ type
    function childcount(): int32;
    function childobject(const aindex: int32): tatspiobject;
    function indexinparent(): int32;
+   function objrole(): card32;
+   function objscreenrect(): rectty;
+   function objparentrect(): rectty;
+   function actionenabled(): boolean;
+   procedure runaction();
    function accname(): string;
    function acctext(): msestring;
    procedure replyref(const amessage: pdbusmessage; const aobj: tatspiobject);
@@ -181,9 +199,10 @@ type
    function getpath(): string; override;
   public
    constructor create(const aservice: tdbusservice; const awidget: twidget;
-                                                  const aid: int32);
+                      const aid: int32; const aitemindex: int32 = -1);
    destructor destroy(); override;
    property widget: twidget read fwidget;
+   property itemindex: int32 read fitemindex;
    property objectpath: string read getobjectpath;
  end;
 
@@ -195,9 +214,12 @@ type
    froot: tatspiobject;
    fobjects: array of tatspiobject;
    fnextid: int32;
+   flastmenuitem: tatspiobject;
    fdesktopname: string;
    fdesktoppath: string;
    flasterror: string;
+   procedure pruneitems();
+   procedure checkmenuchecked();
    function connectbus(): boolean;
    function register(): boolean;
   public
@@ -206,6 +228,8 @@ type
    function start(): boolean;
    procedure stop();
    function objectforwidget(const awidget: twidget): tatspiobject;
+   function objectforitem(const awidget: twidget;
+                                       const aindex: int32): tatspiobject;
    procedure widgetdestroyed(const aobj: tatspiobject);
    procedure emitevent(const aobj: tatspiobject; const ainterface: string;
                 const amember: string; const adetail: string;
@@ -425,6 +449,145 @@ begin
  result:= w;
 end;
 
+type
+ tmenuitemcracker = class(tmenuitem);
+ tpopupmenuwidgetcracker = class(tpopupmenuwidget);
+
+function ismenuwidget(const w: twidget): boolean;
+begin
+ result:= w is tpopupmenuwidget;
+end;
+
+function menuofwidget(const w: twidget): tmenuitem;
+begin
+ result:= nil;
+ if w is tpopupmenuwidget then begin
+  result:= tpopupmenuwidgetcracker(w).flayout.menu;
+ end;
+end;
+
+function menuitemcount(const w: twidget): int32;
+var
+ m1: tmenuitem;
+begin
+ result:= 0;
+ m1:= menuofwidget(w);
+ if (m1 <> nil) and (tmenuitemcracker(m1).fsubmenu <> nil) then begin
+  result:= tmenuitemcracker(m1).fsubmenu.count;
+ end;
+end;
+
+function menuitemof(const w: twidget; const aindex: int32): tmenuitem;
+var
+ m1: tmenuitem;
+begin
+ result:= nil;
+ m1:= menuofwidget(w);
+ if (m1 <> nil) and (tmenuitemcracker(m1).fsubmenu <> nil) and
+           (aindex >= 0) and (aindex < tmenuitemcracker(m1).fsubmenu.count) then begin
+  result:= tmenuitemcracker(m1).fsubmenu[aindex];
+ end;
+end;
+
+function menuitemhassubmenu(const aitem: tmenuitem): boolean;
+begin
+ result:= (tmenuitemcracker(aitem).fsubmenu <> nil) and
+                                (tmenuitemcracker(aitem).fsubmenu.count > 0);
+end;
+
+function menuitemcaption(const aitem: tmenuitem): msestring;
+var
+ i1: int32;
+begin
+ result:= '';
+ if aitem <> nil then begin
+  result:= tmenuitemcracker(aitem).getiassistiveclient().
+                                                    getassistiveselfcaption();
+  for i1:= length(result) downto 1 do begin     //remove hotkey markers
+   if result[i1] = '&' then begin
+    delete(result,i1,1);
+   end;
+  end;
+ end;
+end;
+
+function menuitemrole(const aitem: tmenuitem): card32;
+var
+ opt1: menuactionoptionsty;
+begin
+ opt1:= tmenuitemcracker(aitem).finfo.options;
+ if mao_separator in opt1 then begin
+  result:= role_separator;
+ end
+ else begin
+  if menuitemhassubmenu(aitem) then begin
+   result:= role_menu;
+  end
+  else begin
+   if mao_radiobutton in opt1 then begin
+    result:= role_radio_menu_item;
+   end
+   else begin
+    if mao_checkbox in opt1 then begin
+     result:= role_check_menu_item;
+    end
+    else begin
+     result:= role_menu_item;
+    end;
+   end;
+  end;
+ end;
+end;
+
+function menucellrect(const w: twidget; const aindex: int32): rectty;
+begin
+ result:= nullrect;
+ if (w is tpopupmenuwidget) and (aindex >= 0) and
+      (aindex < length(tpopupmenuwidgetcracker(w).flayout.cells)) then begin
+  result:= tpopupmenuwidgetcracker(w).flayout.cells[aindex].dimouter;
+ end;
+end;
+
+function findmenuwidget(const w: twidget;
+                                const amenu: iassistiveclientmenu): twidget;
+var
+ i1: int32;
+ m1: tmenuitem;
+begin
+ result:= nil;
+ if w is tpopupmenuwidget then begin
+  m1:= menuofwidget(w);
+  if (m1 <> nil) and (pointer(tmenuitemcracker(m1).getiassistiveclient()) =
+                                                         pointer(amenu)) then begin
+   result:= w;
+   exit;
+  end;
+ end;
+ for i1:= 0 to w.widgetcount-1 do begin
+  result:= findmenuwidget(w.widgets[i1],amenu);
+  if result <> nil then begin
+   exit;
+  end;
+ end;
+end;
+
+function menuwidgetfor(const amenu: iassistiveclientmenu): twidget;
+var
+ i1: int32;
+ w: twidget;
+begin
+ result:= nil;
+ for i1:= 0 to application.windowcount-1 do begin
+  w:= application.windows[i1].owner;
+  if w <> nil then begin
+   result:= findmenuwidget(w,amenu);
+   if result <> nil then begin
+    exit;
+   end;
+  end;
+ end;
+end;
+
 function widgetcaption(const w: twidget): msestring;
 var
  i1: int32;
@@ -485,6 +648,15 @@ function widgetrole(const w: twidget): card32;
 var
  fl: assistiveflagsty;
 begin
+ if w is tpopupmenuwidget then begin
+  if mlo_main in tpopupmenuwidgetcracker(w).flayout.options then begin
+   result:= role_menu_bar;
+  end
+  else begin
+   result:= role_popup_menu;
+  end;
+  exit;
+ end;
  fl:= ac(w).getassistiveflags();
  if not (asf_toplevel in fl) and (w is tcustombooleanedit) then begin
   if w is tcustombooleaneditradio then begin
@@ -547,6 +719,12 @@ begin
   role_panel: result:= 'panel';
   role_push_button: result:= 'push button';
   role_table: result:= 'table';
+  role_menu_bar: result:= 'menu bar';
+  role_menu_item: result:= 'menu item';
+  role_check_menu_item: result:= 'check menu item';
+  role_radio_menu_item: result:= 'radio menu item';
+  role_popup_menu: result:= 'popup menu';
+  role_separator: result:= 'separator';
   role_application: result:= 'application';
   else result:= 'filler';
  end;
@@ -596,6 +774,59 @@ begin
  end;
 end;
 
+function menuitemchecked(const w: twidget; const aindex: int32): boolean;
+var
+ item1: tmenuitem;
+begin
+ item1:= menuitemof(w,aindex);
+ result:= (item1 <> nil) and
+          (tmenuitemcracker(item1).finfo.options *
+                                  [mao_checkbox,mao_radiobutton] <> []) and
+          (as_checked in tmenuitemcracker(item1).finfo.state);
+end;
+
+procedure menuitemstates(const w: twidget; const aindex: int32;
+                                           var states: array of card32);
+var
+ item1: tmenuitem;
+ st: actionstatesty;
+ opt1: menuactionoptionsty;
+begin
+ states[0]:= 0;
+ states[1]:= 0;
+ item1:= menuitemof(w,aindex);
+ if item1 = nil then begin
+  exit;
+ end;
+ st:= tmenuitemcracker(item1).finfo.state;
+ opt1:= tmenuitemcracker(item1).finfo.options;
+ if not (as_disabled in st) then begin
+  setstatebit(states,state_enabled);
+  setstatebit(states,state_sensitive);
+  setstatebit(states,state_selectable);
+  setstatebit(states,state_focusable);
+ end;
+ if not (as_invisible in st) and w.showing then begin
+  setstatebit(states,state_showing);
+  setstatebit(states,state_visible);
+ end;
+ setstatebit(states,state_opaque);
+ if (w is tpopupmenuwidget) and
+                       (tpopupmenuwidget(w).activeitem = aindex) then begin
+  setstatebit(states,state_selected);
+  setstatebit(states,state_focused);
+ end;
+ if opt1 * [mao_checkbox,mao_radiobutton] <> [] then begin
+  setstatebit(states,state_checkable);
+  if as_checked in st then begin
+   setstatebit(states,state_checked);
+  end;
+ end;
+ if menuitemhassubmenu(item1) then begin
+  setstatebit(states,state_expandable);
+ end;
+end;
+
 function applicationname(): string;
 begin
  result:= extractfilename(paramstr(0));
@@ -616,14 +847,23 @@ end;
 { tatspiobject }
 
 constructor tatspiobject.create(const aservice: tdbusservice;
-                            const awidget: twidget; const aid: int32);
+                 const awidget: twidget; const aid: int32;
+                                                 const aitemindex: int32 = -1);
 begin
  fwidget:= awidget;
  fid:= aid;
+ fitemindex:= aitemindex;
  fisroot:= awidget = nil;
  if fwidget <> nil then begin
-  fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
-  fhasaction:= widgethasaction(fwidget);
+  if fitemindex >= 0 then begin
+   fhastext:= false;
+   fhasaction:= true;
+   fchecked:= menuitemchecked(fwidget,fitemindex);
+  end
+  else begin
+   fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
+   fhasaction:= widgethasaction(fwidget);
+  end;
   fiscomponent:= true;
   fwatcher:= twidgetwatcher.create(nil);
   fwatcher.fowner:= self;
@@ -646,7 +886,8 @@ end;
 
 function tatspiobject.defunct(): boolean;
 begin
- result:= not fisroot and (fwidget = nil);
+ result:= not fisroot and ((fwidget = nil) or
+          ((fitemindex >= 0) and (menuitemof(fwidget,fitemindex) = nil)));
 end;
 
 function tatspiobject.getobjectpath(): string;
@@ -678,6 +919,10 @@ var
  w: twidget;
 begin
  result:= nil;
+ if (fitemindex >= 0) and (fwidget <> nil) then begin
+  result:= server.objectforwidget(fwidget);     //the menu widget
+  exit;
+ end;
  if not fisroot and (fwidget <> nil) then begin
   w:= fwidget.parentwidget;
   if (w = nil) or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
@@ -704,8 +949,13 @@ begin
   end;
  end
  else begin
-  if fwidget <> nil then begin
-   result:= fwidget.widgetcount;
+  if (fwidget <> nil) and (fitemindex < 0) then begin
+   if ismenuwidget(fwidget) then begin
+    result:= menuitemcount(fwidget);
+   end
+   else begin
+    result:= fwidget.widgetcount;
+   end;
   end;
  end;
 end;
@@ -731,8 +981,17 @@ begin
    end;
   end
   else begin
-   if (fwidget <> nil) and (aindex < fwidget.widgetcount) then begin
-    result:= server.objectforwidget(fwidget.widgets[aindex]);
+   if (fwidget <> nil) and (fitemindex < 0) then begin
+    if ismenuwidget(fwidget) then begin
+     if aindex < menuitemcount(fwidget) then begin
+      result:= server.objectforitem(fwidget,aindex);
+     end;
+    end
+    else begin
+     if aindex < fwidget.widgetcount then begin
+      result:= server.objectforwidget(fwidget.widgets[aindex]);
+     end;
+    end;
    end;
   end;
  end;
@@ -744,6 +1003,10 @@ var
  w,w1: twidget;
 begin
  result:= -1;
+ if fitemindex >= 0 then begin
+  result:= fitemindex;
+  exit;
+ end;
  if (fwidget <> nil) then begin
   w:= fwidget.parentwidget;
   if (w = nil) or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
@@ -770,6 +1033,87 @@ begin
  end;
 end;
 
+function tatspiobject.objrole(): card32;
+var
+ item1: tmenuitem;
+begin
+ if fisroot then begin
+  result:= role_application;
+ end
+ else begin
+  if fitemindex >= 0 then begin
+   item1:= menuitemof(fwidget,fitemindex);
+   if item1 <> nil then begin
+    result:= menuitemrole(item1);
+   end
+   else begin
+    result:= role_menu_item;
+   end;
+  end
+  else begin
+   result:= widgetrole(fwidget);
+  end;
+ end;
+end;
+
+function tatspiobject.objscreenrect(): rectty;
+begin
+ if fitemindex >= 0 then begin
+  result:= translatewidgetrect(menucellrect(fwidget,fitemindex),fwidget,nil);
+ end
+ else begin
+  result:= fwidget.widgetscreenrect;
+ end;
+end;
+
+function tatspiobject.objparentrect(): rectty;
+begin
+ if fitemindex >= 0 then begin
+  result:= menucellrect(fwidget,fitemindex);
+ end
+ else begin
+  result:= fwidget.widgetrect;
+ end;
+end;
+
+function tatspiobject.actionenabled(): boolean;
+var
+ item1: tmenuitem;
+begin
+ result:= false;
+ if fwidget <> nil then begin
+  if fitemindex >= 0 then begin
+   item1:= menuitemof(fwidget,fitemindex);
+   result:= (item1 <> nil) and item1.canactivate;
+  end
+  else begin
+   result:= fwidget.enabled;
+  end;
+ end;
+end;
+
+procedure tatspiobject.runaction();
+var
+ item1: tmenuitem;
+begin
+ if (fwidget <> nil) and not defunct() then begin
+  if fitemindex >= 0 then begin
+   item1:= menuitemof(fwidget,fitemindex);
+   if (item1 <> nil) and item1.canactivate then begin
+    if menuitemhassubmenu(item1) then begin
+     tpopupmenuwidget(fwidget).activeitem:= fitemindex;   //opens the submenu
+    end
+    else begin
+     item1.asyncexecute();
+    end;
+   end;
+  end
+  else begin
+   widgetdoaction(fwidget);
+  end;
+ end;
+end;
+
 function tatspiobject.accname(): string;
 var
  s1: msestring;
@@ -780,9 +1124,16 @@ begin
  else begin
   s1:= '';
   if fwidget <> nil then begin
-   s1:= widgetcaption(fwidget);
-   if s1 = '' then begin
-    s1:= ac(fwidget).getassistivename();
+   if fitemindex >= 0 then begin
+    s1:= menuitemcaption(menuitemof(fwidget,fitemindex));
+   end
+   else begin
+    if not ismenuwidget(fwidget) then begin
+     s1:= widgetcaption(fwidget);
+     if s1 = '' then begin
+      s1:= ac(fwidget).getassistivename();
+     end;
+    end;
    end;
   end;
   result:= utf8(s1);
@@ -939,7 +1290,7 @@ begin
   else begin
    if name1 = 'Description' then begin
     s1:= '';
-    if (fwidget <> nil) then begin
+    if (fwidget <> nil) and (fitemindex < 0) then begin
      s1:= utf8(ac(fwidget).getassistivehint());
     end;
     replyvariantstring(amessage,s1);
@@ -1114,12 +1465,7 @@ begin
   exit;
  end;
  if newreply(amessage,r) then begin
-  if fisroot then begin
-   appenduint(r.iter,role_application);
-  end
-  else begin
-   appenduint(r.iter,widgetrole(fwidget));
-  end;
+  appenduint(r.iter,objrole());
   sendreply(fservice,r);
  end;
 end;
@@ -1134,12 +1480,7 @@ begin
   exit;
  end;
  if newreply(amessage,r) then begin
-  if fisroot then begin
-   appendstring(r.iter,rolename(role_application));
-  end
-  else begin
-   appendstring(r.iter,rolename(widgetrole(fwidget)));
-  end;
+  appendstring(r.iter,rolename(objrole()));
   sendreply(fservice,r);
  end;
 end;
@@ -1166,7 +1507,12 @@ begin
   setstatebit(states,state_visible);
  end
  else begin
-  widgetstates(fwidget,states);
+  if fitemindex >= 0 then begin
+   menuitemstates(fwidget,fitemindex,states);
+  end
+  else begin
+   widgetstates(fwidget,states);
+  end;
  end;
  if newreply(amessage,r) then begin
   dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('u'),@sub);
@@ -1244,7 +1590,7 @@ begin
   exit;
  end;
  argint(amessage,0,ctype);
- rect1:= fwidget.widgetscreenrect;               //screen
+ rect1:= objscreenrect();                          //screen
  case ctype of
   1: begin                                       //window
    rect2:= fwidget.rootwidget.widgetscreenrect;
@@ -1252,7 +1598,7 @@ begin
    rect1.y:= rect1.y - rect2.y;
   end;
   2: begin                                       //parent
-   rect1:= fwidget.widgetrect;
+   rect1:= objparentrect();
   end;
  end;
  if newreply(amessage,r) then begin
@@ -1280,7 +1626,7 @@ begin
  argint(amessage,0,x);
  argint(amessage,1,y);
  argint(amessage,2,ctype);
- rect1:= fwidget.widgetscreenrect;
+ rect1:= objscreenrect();
  if ctype = 1 then begin
   rect2:= fwidget.rootwidget.widgetscreenrect;
   rect1.x:= rect1.x - rect2.x;
@@ -1302,7 +1648,13 @@ begin
   exit;
  end;
  if newreply(amessage,r) then begin
-  appendbool(r.iter,fwidget.setfocus());
+  if fitemindex >= 0 then begin
+   tpopupmenuwidget(fwidget).activeitem:= fitemindex;
+   appendbool(r.iter,true);
+  end
+  else begin
+   appendbool(r.iter,fwidget.setfocus());
+  end;
   sendreply(fservice,r);
  end;
 end;
@@ -1314,7 +1666,8 @@ var
 begin
  ahandled:= true;
  if newreply(amessage,r) then begin
-  if fisroot or (asf_toplevel in ac(fwidget).getassistiveflags()) then begin
+  if fisroot or ((fitemindex < 0) and
+               (asf_toplevel in ac(fwidget).getassistiveflags())) then begin
    appenduint(r.iter,7);                         //ATSPI_LAYER_WINDOW
   end
   else begin
@@ -1331,7 +1684,7 @@ begin
  o1:= obj;
  obj:= nil;
  if (o1 <> nil) and not o1.defunct() then begin
-  widgetdoaction(o1.fwidget);
+  o1.runaction();
  end;
 end;
 
@@ -1401,7 +1754,7 @@ begin
   exit;
  end;
  argint(amessage,0,i1);
- bo1:= (i1 = 0) and fhasaction and (fwidget <> nil) and fwidget.enabled;
+ bo1:= (i1 = 0) and fhasaction and (fwidget <> nil) and actionenabled();
  if newreply(amessage,r) then begin             //answer first
   appendbool(r.iter,bo1);
   sendreply(fservice,r);
@@ -1665,6 +2018,7 @@ begin
   fobjects[i1].free();
  end;
  fobjects:= nil;
+ flastmenuitem:= nil;
  froot:= nil;
  fa11y.free();
  fa11y:= nil;
@@ -1679,7 +2033,8 @@ begin
  result:= nil;
  if awidget <> nil then begin
   for i1:= 0 to high(fobjects) do begin
-   if fobjects[i1].widget = awidget then begin
+   if (fobjects[i1].widget = awidget) and
+                                         (fobjects[i1].itemindex < 0) then begin
     result:= fobjects[i1];
     exit;
    end;
@@ -1689,6 +2044,81 @@ begin
    inc(fnextid);
    setlength(fobjects,length(fobjects)+1);
    fobjects[high(fobjects)]:= result;
+  end;
+ end;
+end;
+
+function tatspiserver.objectforitem(const awidget: twidget;
+                                       const aindex: int32): tatspiobject;
+var
+ i1: int32;
+begin
+ result:= nil;
+ if (awidget <> nil) and (aindex >= 0) then begin
+  for i1:= 0 to high(fobjects) do begin
+   if (fobjects[i1].widget = awidget) and
+                                    (fobjects[i1].itemindex = aindex) then begin
+    result:= fobjects[i1];
+    exit;
+   end;
+  end;
+  if fa11y <> nil then begin
+   pruneitems();
+   result:= tatspiobject.create(fa11y,awidget,fnextid,aindex);
+   inc(fnextid);
+   setlength(fobjects,length(fobjects)+1);
+   fobjects[high(fobjects)]:= result;
+  end;
+ end;
+end;
+
+procedure tatspiserver.pruneitems();
+         //frees the objects of closed menus if there are many of them
+var
+ i1,i2,c1: int32;
+begin
+ c1:= 0;
+ for i1:= 0 to high(fobjects) do begin
+  if (fobjects[i1].itemindex >= 0) and fobjects[i1].defunct() then begin
+   inc(c1);
+  end;
+ end;
+ if c1 > 100 then begin
+  i2:= 0;
+  for i1:= 0 to high(fobjects) do begin
+   if (fobjects[i1].itemindex >= 0) and fobjects[i1].defunct() then begin
+    if fobjects[i1] = flastmenuitem then begin
+     flastmenuitem:= nil;
+    end;
+    fobjects[i1].free();
+   end
+   else begin
+    fobjects[i2]:= fobjects[i1];
+    inc(i2);
+   end;
+  end;
+  setlength(fobjects,i2);
+ end;
+end;
+
+procedure tatspiserver.checkmenuchecked();
+         //emits StateChanged checked for menu items whose state changed
+var
+ i1: int32;
+ b1: boolean;
+ o1: tatspiobject;
+begin
+ if fa11y <> nil then begin
+  for i1:= 0 to high(fobjects) do begin
+   o1:= fobjects[i1];
+   if (o1.itemindex >= 0) and not o1.defunct() then begin
+    b1:= menuitemchecked(o1.fwidget,o1.itemindex);
+    if b1 <> o1.fchecked then begin
+     o1.fchecked:= b1;
+     dbg('checked changed '+inttostr(o1.fid)+' '+inttostr(ord(b1)));
+     emitevent(o1,ifeventobject,'StateChanged','checked',ord(b1),0);
+    end;
+   end;
   end;
  end;
 end;
@@ -1861,6 +2291,7 @@ var
  o1: tatspiobject;
 begin
  dbg('dofocuschanged');
+ checkmenuchecked();
  if (oldwidget <> nil) and (oldwidget.getassistivewidget() <> nil) then begin
   o1:= objectforwidget(twidget(oldwidget.getassistivewidget()));
   emitevent(o1,ifeventobject,'StateChanged','focused',0,0);
@@ -2060,6 +2491,8 @@ end;
 
 procedure tatspiserver.domenuactivated(const sender: iassistiveclientmenu);
 begin
+ dbg('domenuactivated');
+ checkmenuchecked();
  if fnext <> nil then begin
   fnext.domenuactivated(sender);
  end;
@@ -2067,7 +2500,28 @@ end;
 
 procedure tatspiserver.doitementer(const sender: iassistiveclientmenu;
                          const items: menucellinfoarty; const aindex: integer);
+var
+ w: twidget;
+ o1: tatspiobject;
 begin
+ dbg('doitementer menu '+inttostr(aindex));
+ checkmenuchecked();
+ if (fa11y <> nil) and (sender <> nil) and (aindex >= 0) then begin
+  w:= menuwidgetfor(sender);
+  if w <> nil then begin
+   o1:= objectforitem(w,aindex);
+   if (o1 <> nil) and not o1.defunct() then begin
+    if (flastmenuitem <> nil) and (flastmenuitem <> o1) and
+                                      not flastmenuitem.defunct() then begin
+     emitevent(flastmenuitem,ifeventobject,'StateChanged','selected',0,0);
+     emitevent(flastmenuitem,ifeventobject,'StateChanged','focused',0,0);
+    end;
+    flastmenuitem:= o1;
+    emitevent(o1,ifeventobject,'StateChanged','selected',1,0);
+    emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.doitementer(sender,items,aindex);
  end;
