@@ -40,7 +40,7 @@ implementation
 uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
- msemenuwidgets,msegrids,msesimplewidgets;
+ msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetimer;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -49,6 +49,7 @@ const
  atspipathprefix = '/org/a11y/atspi/accessible/';
  ifaccessible = 'org.a11y.atspi.Accessible';
  ifcomponent = 'org.a11y.atspi.Component';
+ ifaction = 'org.a11y.atspi.Action';
  iftext = 'org.a11y.atspi.Text';
  ifapplication = 'org.a11y.atspi.Application';
  ifprops = 'org.freedesktop.DBus.Properties';
@@ -57,17 +58,21 @@ const
 
  //AtspiRole
  role_entry = 79;
+ role_check_box = 7;
  role_filler = 20;
  role_frame = 23;
  role_label = 29;
  role_menu = 33;
  role_panel = 39;
  role_push_button = 43;
+ role_radio_button = 44;
  role_table = 55;
  role_application = 75;
 
  //AtspiStateType
  state_active = 1;
+ state_checked = 4;
+ state_checkable = 41;
  state_editable = 7;
  state_enabled = 8;
  state_focusable = 11;
@@ -103,6 +108,7 @@ type
    fwatcher: twidgetwatcher;
    fhastext: boolean;
    fiscomponent: boolean;
+   fhasaction: boolean;
    function defunct(): boolean;
    function getobjectpath(): string;
    function checkalive(const amessage: pdbusmessage): boolean;
@@ -161,6 +167,15 @@ type
                                 const adata: pointer; var ahandled: boolean);
    procedure h_gettextatoffset(const amessage: pdbusmessage;
                                 const adata: pointer; var ahandled: boolean);
+   //Action
+   procedure h_getactionname(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getactiondescription(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_getactions(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
+   procedure h_doaction(const amessage: pdbusmessage;
+                                const adata: pointer; var ahandled: boolean);
   protected
    procedure registeritems(const sender: idbusservice); override;
    function getpath(): string; override;
@@ -195,6 +210,9 @@ type
    procedure emitevent(const aobj: tatspiobject; const ainterface: string;
                 const amember: string; const adetail: string;
                                                  const d1,d2: int32);
+   procedure emittextchanged(const aobj: tatspiobject; const adetail: string;
+                    const aoffset,alength: int32; const atext: msestring);
+   function objectforclient(const sender: iassistiveclient): tatspiobject;
    property service: tdbusservice read fa11y;
    property root: tatspiobject read froot;
     //iassistiveserver
@@ -249,6 +267,17 @@ type
 var
  server: tatspiserver;
  lasterror: string;
+
+type
+ tactionrunner = class
+  public
+   obj: tatspiobject;
+   procedure run(const sender: tobject);
+ end;
+
+var
+ actionrunner: tactionrunner;
+ actiontimer: tsimpletimer;
 
 procedure dbg(const atext: string);
 begin
@@ -418,11 +447,54 @@ begin
  end;
 end;
 
+type
+ tbuttoncracker = class(tcustombutton);
+ tdatabuttoncracker = class(tcustomdatabutton);
+
+function widgethasaction(const w: twidget): boolean;
+begin
+ result:= (w is tcustombutton) or (w is tcustomdatabutton) or
+                                              (w is tcustombooleanedit);
+end;
+
+procedure widgetdoaction(const w: twidget);
+begin
+ if (w = nil) or not w.enabled then begin
+  exit;
+ end;
+ if w is tcustombooleanedit then begin
+  with tcustombooleanedit(w) do begin
+   if not readonly then begin
+    value:= not value;
+   end;
+  end;
+ end
+ else begin
+  if w is tcustombutton then begin
+   tbuttoncracker(w).doexecute();
+  end
+  else begin
+   if w is tcustomdatabutton then begin
+    tdatabuttoncracker(w).doexecute();
+   end;
+  end;
+ end;
+end;
+
 function widgetrole(const w: twidget): card32;
 var
  fl: assistiveflagsty;
 begin
  fl:= ac(w).getassistiveflags();
+ if not (asf_toplevel in fl) and (w is tcustombooleanedit) then begin
+  if w is tcustombooleaneditradio then begin
+   result:= role_radio_button;
+  end
+  else begin
+   result:= role_check_box;
+  end;
+  exit;
+ end;
  if asf_toplevel in fl then begin
   result:= role_frame;
  end
@@ -467,6 +539,8 @@ function rolename(const arole: card32): string;
 begin
  case arole of
   role_entry: result:= 'text';
+  role_check_box: result:= 'check box';
+  role_radio_button: result:= 'radio button';
   role_frame: result:= 'frame';
   role_label: result:= 'label';
   role_menu: result:= 'menu';
@@ -514,6 +588,12 @@ begin
    setstatebit(states,state_editable);
   end;
  end;
+ if w is tcustombooleanedit then begin
+  setstatebit(states,state_checkable);
+  if tcustombooleanedit(w).value then begin
+   setstatebit(states,state_checked);
+  end;
+ end;
 end;
 
 function applicationname(): string;
@@ -543,6 +623,7 @@ begin
  fisroot:= awidget = nil;
  if fwidget <> nil then begin
   fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
+  fhasaction:= widgethasaction(fwidget);
   fiscomponent:= true;
   fwatcher:= twidgetwatcher.create(nil);
   fwatcher.fowner:= self;
@@ -553,6 +634,9 @@ end;
 
 destructor tatspiobject.destroy();
 begin
+ if (actionrunner <> nil) and (actionrunner.obj = self) then begin
+  actionrunner.obj:= nil;
+ end;
  if fwatcher <> nil then begin
   fwatcher.fowner:= nil;
   fwatcher.free();
@@ -757,6 +841,19 @@ begin
   sender.registermethodhandler(iftext,'GetTextAtOffset',
                   [dbt_int32,dbt_uint32],@h_gettextatoffset,nil);
  end;
+ if fhasaction then begin
+  sender.registermethodhandler(ifaction,'GetName',[dbt_int32],
+                                                    @h_getactionname,nil);
+  sender.registermethodhandler(ifaction,'GetLocalizedName',[dbt_int32],
+                                                    @h_getactionname,nil);
+  sender.registermethodhandler(ifaction,'GetDescription',[dbt_int32],
+                                                    @h_getactiondescription,nil);
+  sender.registermethodhandler(ifaction,'GetKeyBinding',[dbt_int32],
+                                                    @h_getactiondescription,nil);
+  sender.registermethodhandler(ifaction,'GetActions',[],@h_getactions,nil);
+  sender.registermethodhandler(ifaction,'DoAction',[dbt_int32],
+                                                    @h_doaction,nil);
+ end;
 end;
 
 procedure tatspiobject.replyref(const amessage: pdbusmessage;
@@ -914,8 +1011,20 @@ begin
     end;
    end
    else begin
-    fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownInterface',
+    if (iface = ifaction) and fhasaction then begin
+     if name1 = 'NActions' then begin
+      replyvariantint(amessage,1);
+     end
+     else begin
+      fservice.dbuserror(amessage,
+                  'org.freedesktop.DBus.Error.UnknownProperty',
+                                                       'Unknown '+name1);
+     end;
+    end
+    else begin
+     fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownInterface',
                                                        'Unknown '+iface);
+    end;
    end;
   end;
  end;
@@ -1113,6 +1222,9 @@ begin
   if fhastext then begin
    appendstring(sub,iftext);
   end;
+  if fhasaction then begin
+   appendstring(sub,ifaction);
+  end;
   dbus_message_iter_close_container(@r.iter,@sub);
   sendreply(fservice,r);
  end;
@@ -1209,6 +1321,98 @@ begin
    appenduint(r.iter,3);                         //ATSPI_LAYER_WIDGET
   end;
   sendreply(fservice,r);
+ end;
+end;
+
+procedure tactionrunner.run(const sender: tobject);
+var
+ o1: tatspiobject;
+begin
+ o1:= obj;
+ obj:= nil;
+ if (o1 <> nil) and not o1.defunct() then begin
+  widgetdoaction(o1.fwidget);
+ end;
+end;
+
+procedure tatspiobject.h_getactionname(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendstring(r.iter,'click');
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getactiondescription(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendstring(r.iter,'');
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getactions(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ arr,st: dbusmessageiter;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('(sss)'),
+                                                                       @arr);
+  dbus_message_iter_open_container(@arr,DBUS_TYPE_STRUCT,nil,@st);
+  appendstring(st,'click');
+  appendstring(st,'');
+  appendstring(st,'');
+  dbus_message_iter_close_container(@arr,@st);
+  dbus_message_iter_close_container(@r.iter,@arr);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_doaction(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ i1: int32;
+ bo1: boolean;
+begin
+ dbg('doaction of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,i1);
+ bo1:= (i1 = 0) and fhasaction and (fwidget <> nil) and fwidget.enabled;
+ if newreply(amessage,r) then begin             //answer first
+  appendbool(r.iter,bo1);
+  sendreply(fservice,r);
+ end;
+ if bo1 then begin                              //run it from the event loop,
+  if actionrunner = nil then begin              //it could open a modal form
+   actionrunner:= tactionrunner.create();
+   actiontimer:= tsimpletimer.create(1,@actionrunner.run,false,[to_single]);
+  end;
+  actionrunner.obj:= self;
+  actiontimer.restart();
  end;
 end;
 
@@ -1526,6 +1730,45 @@ begin
  dbus_message_unref(m);
 end;
 
+procedure tatspiserver.emittextchanged(const aobj: tatspiobject;
+               const adetail: string; const aoffset,alength: int32;
+                                                    const atext: msestring);
+var
+ m: pdbusmessage;
+ it,sub: dbusmessageiter;
+begin
+ if (aobj = nil) or (fa11y = nil) then begin
+  exit;
+ end;
+ dbg('textchanged '+adetail+' '+inttostr(aoffset)+' '+inttostr(alength)+
+                                                    ' from '+aobj.objectpath);
+ m:= dbus_message_new_signal(pcchar(aobj.objectpath),pcchar(ifeventobject),
+                                                     pcchar('TextChanged'));
+ if m = nil then begin
+  exit;
+ end;
+ dbus_message_iter_init_append(m,@it);
+ appendstring(it,adetail);
+ appendint(it,aoffset);
+ appendint(it,alength);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_VARIANT,pcchar('s'),@sub);
+ appendstring(sub,utf8(atext));
+ dbus_message_iter_close_container(@it,@sub);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_ARRAY,pcchar('{sv}'),@sub);
+ dbus_message_iter_close_container(@it,@sub);
+ fa11y.dbussend(m);
+ dbus_message_unref(m);
+end;
+
+function tatspiserver.objectforclient(
+                         const sender: iassistiveclient): tatspiobject;
+begin
+ result:= nil;
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  result:= objectforwidget(twidget(sender.getassistivewidget()));
+ end;
+end;
+
 //iassistiveserver, events are forwarded to the previous server
 
 procedure tatspiserver.doapplicationactivated();
@@ -1640,7 +1883,22 @@ begin
 end;
 
 procedure tatspiserver.dochange(const sender: iassistiveclient);
+var
+ o1: tatspiobject;
+ w1: twidget;
 begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  w1:= twidget(sender.getassistivewidget());
+  if w1 is tcustombooleanedit then begin       //check box, radio button
+   o1:= objectforwidget(w1);
+   if tcustombooleanedit(w1).value then begin
+    emitevent(o1,ifeventobject,'StateChanged','checked',1,0);
+   end
+   else begin
+    emitevent(o1,ifeventobject,'StateChanged','checked',0,0);
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.dochange(sender);
  end;
@@ -1678,7 +1936,16 @@ end;
 
 procedure tatspiserver.doeditcharenter(const sender: iassistiveclientedit;
                                                 const achar: msestring);
+var
+ i1: int32;
 begin
+ if (achar <> '') and (sender <> nil) then begin
+  i1:= sender.getassistivecaretindex();      //the text is inserted afterwards
+  if i1 < 0 then begin
+   i1:= 0;
+  end;
+  emittextchanged(objectforclient(sender),'insert',i1,length(achar),achar);
+ end;
  if fnext <> nil then begin
   fnext.doeditcharenter(sender,achar);
  end;
@@ -1686,7 +1953,16 @@ end;
 
 procedure tatspiserver.doeditchardelete(const sender: iassistiveclientedit;
                                                 const achar: msestring);
+var
+ i1: int32;
 begin
+ if (achar <> '') and (sender <> nil) then begin
+  i1:= sender.getassistivecaretindex();      //already deleted: caret at start
+  if i1 < 0 then begin
+   i1:= 0;
+  end;
+  emittextchanged(objectforclient(sender),'delete',i1,length(achar),achar);
+ end;
  if fnext <> nil then begin
   fnext.doeditchardelete(sender,achar);
  end;
@@ -1723,7 +1999,28 @@ end;
 
 procedure tatspiserver.doedittextblock(const sender: iassistiveclientedit;
                     const amode: edittextblockmodety; const atext: msestring);
+var
+ i1: int32;
 begin
+ if (atext <> '') and (sender <> nil) then begin
+  i1:= sender.getassistivecaretindex();
+  case amode of
+   etbm_delete: begin               //selection deleted, caret at its start
+    if i1 < 0 then begin
+     i1:= 0;
+    end;
+    emittextchanged(objectforclient(sender),'delete',i1,length(atext),atext);
+   end;
+   etbm_paste: begin                //inserted, caret behind the new text
+    i1:= i1 - length(atext);
+    if i1 < 0 then begin
+     i1:= 0;
+    end;
+    emittextchanged(objectforclient(sender),'insert',i1,length(atext),atext);
+   end;
+   else;                            //copy: no change, cut: delete came before
+  end;
+ end;
  if fnext <> nil then begin
   fnext.doedittextblock(sender,amode,atext);
  end;
@@ -1817,4 +2114,6 @@ end;
 
 finalization
  server.free();
+ freeandnil(actiontimer);
+ freeandnil(actionrunner);
 end.
