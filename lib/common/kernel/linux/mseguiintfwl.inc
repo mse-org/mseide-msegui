@@ -1264,6 +1264,7 @@ function gui_settransientfor(var awindow: windowty;
                                   const transientfor: winidty): guierrorty;
 begin
  result:= gue_ok;
+ wlc_settransient(findwin(awindow.id),findwin(transientfor));
 end;
 
 function gui_setcursorshape(winid: winidty; shape: cursorshapety): guierrorty;
@@ -1300,11 +1301,13 @@ end;
 function gui_setappfocus(id: winidty): guierrorty;
 begin
  result:= gue_ok;
+ wlc_activate(findwin(id));
 end;
 
 function gui_setwindowfocus(id: winidty): guierrorty;
 begin
- result:= gue_ok;                 //only the compositor can set the focus
+ result:= gue_ok;
+ wlc_activate(findwin(id));  //the compositor decides, xdg_activation token
 end;
 
 function gui_minimizeapplication: guierrorty;
@@ -1385,7 +1388,8 @@ function gui_raisewindow(id: winidty): guierrorty;
 function gui_raisewindow(id: winidty; const topmost: boolean = false): guierrorty;
 {$endif}
 begin
- result:= gue_ok;                 //not possible with Wayland
+ result:= gue_ok;
+ wlc_activate(findwin(id));       //Wayland has no raise, ask for activation
 end;
 
 {$ifdef usesdl}
@@ -1504,7 +1508,7 @@ begin
 end;
 {$else}
 var
- localbuffertext: msestring;     //last text copied to cbb_primary
+ localbuffertext: msestring;     //buffers other than cbb_clipboard
 
 function gui_copytoclipboard(const value: msestring;
                              const buffer: clipboardbufferty): guierrorty;
@@ -1513,9 +1517,8 @@ begin
   clipboardtext:= value;
   wlc_clipboardset(stringtoutf8ansi(value));
  end
- else begin                       //primary selection: select = copy
+ else begin
   localbuffertext:= value;
-  wlc_primaryset(stringtoutf8ansi(value));
  end;
  result:= gue_ok;
 end;
@@ -1526,7 +1529,7 @@ begin
   result:= wlc_clipboardcanpaste or (clipboardtext <> '');
  end
  else begin
-  result:= wlc_primarycanpaste or (localbuffertext <> '');
+  result:= localbuffertext <> '';
  end;
 end;
 
@@ -1543,13 +1546,8 @@ begin
    value:= clipboardtext;
   end;
  end
- else begin                       //primary selection: middle click
-  if wlc_primaryget(s) then begin
-   value:= utf8tomsestring(s);
-  end
-  else begin
-   value:= localbuffertext;
-  end;
+ else begin
+  value:= localbuffertext;
  end;
  result:= gue_ok;
 end;
