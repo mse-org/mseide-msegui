@@ -217,6 +217,11 @@ type
   procedure registermethodhandler(const ainterface: string;
                    const amember: string; const asignature: array of dbusdataty;
                    const ahandler: messagedataeventty; const adata: pointer);
+  procedure registermethodhandlersig(const ainterface: string;
+                   const amember: string; const asignature: string;
+                   const ahandler: messagedataeventty; const adata: pointer);
+                             //asignature: dbus signature text, for example
+                             //'isvu' or 'a(isvu)'
 
   procedure registersignalhandler(const asender: string; const apath: string;
                    const ainterface: string;
@@ -444,6 +449,9 @@ type
    procedure unregisterobject(const sender: idbusobject);
    procedure registermethodhandler(const ainterface: string;
                  const amember: string; const asignature: array of dbusdataty;
+                 const ahandler: messagedataeventty; const adata: pointer);
+   procedure registermethodhandlersig(const ainterface: string;
+                 const amember: string; const asignature: string;
                  const ahandler: messagedataeventty; const adata: pointer);
    procedure registersignalhandler(const asender: string; const apath: string;
                    const ainterface: string;
@@ -2632,12 +2640,20 @@ end;
 procedure tdbusservice.registermethodhandler(const ainterface: string;
                const amember: string; const asignature: array of dbusdataty;
                const ahandler: messagedataeventty; const adata: pointer);
+begin
+ registermethodhandlersig(ainterface,amember,getsignature(asignature),
+                                                             ahandler,adata);
+end;
+
+procedure tdbusservice.registermethodhandlersig(const ainterface: string;
+               const amember: string; const asignature: string;
+               const ahandler: messagedataeventty; const adata: pointer);
 var
  offs1: hashoffsetty;
  p1: phandlerhashdataty;
  s1: string;
 begin
- s1:= getsignature(asignature);
+ s1:= asignature;
  offs1:= fhandlers.addmethod(fregisteringpath,ainterface,amember,s1,p1);
  addoffs(hashoffsetarty(fregisteringobj^.handlers),offs1);
  with p1^.data.handler do begin

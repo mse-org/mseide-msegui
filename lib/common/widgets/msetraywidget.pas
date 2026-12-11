@@ -18,9 +18,9 @@ unit msetraywidget;
 interface
 uses
  msetypes,mseclasses,classes,mclasses,msesimplewidgets,mseguiglob,msebitmap,
- msegui,
+ msegui,mseact,
  mseevent,mseglob,msegraphics,msestrings,msetimer,msemenus,msegraphutils
- {$ifdef mse_usedbus},msestatusnotifieritem{$endif};
+ {$ifdef mse_usedbus},msestatusnotifieritem,msedbusmenu{$endif};
 
  const
   trayoptionswidget = [ow_appinactivehint];
@@ -49,6 +49,12 @@ type
   protected
   {$ifdef mse_usedbus}
    fstatusnotifieritem: tstatusnotifieritem;
+   function trydbus(): boolean;   //creates fstatusnotifieritem if a host exists
+   function createdbusitem(): tstatusnotifieritem;
+   procedure dbusbuildmenu(const sender: tdbusmenu;
+                                      var aitems: dbusmenuitemarty);
+   procedure dbusmenuclick(const sender: tdbusmenu;
+                                      const aitem: dbusmenuitemty);
    procedure dbusdocontextmenu(const sender: tstatusnotifieritem;
                                                const apos: pointty);
    procedure dbusdoactivate(const sender: tstatusnotifieritem;
@@ -86,6 +92,9 @@ type
                                      const timeoutms: integer = 0);
                               //for dbus org.freedesktop.Notifications
    procedure cancelmessage();
+  {$ifdef mse_usedbus}
+   procedure dbusmenuchanged();  //call if the popupmenu content was changed
+  {$endif}
   published
    property icon: tmaskedbitmap read ficon write seticon;
    property imagelist: timagelist read fimagelist write setimagelist;
@@ -140,11 +149,10 @@ begin
  if avalue <> foptions then begin
   foptions:= avalue;
  {$ifdef mse_usedbus}
-  if (two_usedbus in foptions) and (fstatusnotifieritem = nil) then begin
-   fstatusnotifieritem:= tstatusnotifieritem.create();
-   fstatusnotifieritem.oncontextmenu:= @dbusdocontextmenu;
-   fstatusnotifieritem.onactivate:= @dbusdoactivate;
-   fstatusnotifieritem.onsecondaryactivate:= @dbusdosecondaryactivate;
+  if two_usedbus in foptions then begin
+   if fstatusnotifieritem = nil then begin
+    fstatusnotifieritem:= createdbusitem();
+   end;
   end
   else begin
    freeandnil(fstatusnotifieritem);
@@ -153,6 +161,20 @@ begin
  end;
 end;
 
+{$ifdef mse_usedbus}
+function ttraywidget.trydbus(): boolean;
+begin
+ result:= hasdbus();
+ if not result and (fstatusnotifieritem = nil) then begin
+  fstatusnotifieritem:= createdbusitem();
+  result:= hasdbus();
+  if not result then begin
+   freeandnil(fstatusnotifieritem); //no host, keep the old behaviour
+  end;
+ end;
+end;
+{$endif}
+
 function ttraywidget.dock: boolean;
 var
  bo1: boolean;
@@ -160,25 +182,26 @@ begin
  result:= true;
 {$ifdef mse_usedbus}
  if hasdbus then begin
-  //nothing to do
- end
- else begin
-{$endif}
-  if (parentwidget <> nil) or (window.syscontainer <> sywi_tray) then begin
-   bo1:= visible;
-   visible:= false;
-   parentwidget:= nil;
-   try
-    window.syscontainer:= sywi_tray;
-   except
-    result:= false;
-    exit;
-   end;
-   visible:= bo1;
-  end;
-{$ifdef mse_usedbus}
+  exit; //nothing to do
  end;
 {$endif}
+ if (parentwidget <> nil) or (window.syscontainer <> sywi_tray) then begin
+  bo1:= visible;
+  visible:= false;
+  parentwidget:= nil;
+  try
+   window.syscontainer:= sywi_tray;
+  except
+  {$ifdef mse_usedbus}
+   if trydbus() then begin
+    exit;      //no X11 tray (Wayland, GNOME): use the D-Bus tray instead
+   end;
+  {$endif}
+   result:= false;
+   exit;
+  end;
+  visible:= bo1;
+ end;
 end;
 
 procedure ttraywidget.undock;
@@ -189,6 +212,13 @@ begin
 end;
 
 {$ifdef mse_usedbus}
+procedure ttraywidget.dbusmenuchanged();
+begin
+ if fstatusnotifieritem <> nil then begin
+  fstatusnotifieritem.menuchanged();
+ end;
+end;
+
 function ttraywidget.hasdbus(): boolean;
 begin
  result:= (fstatusnotifieritem <> nil) and
@@ -475,6 +505,60 @@ begin
 end;
 
 {$ifdef mse_usedbus}
+function ttraywidget.createdbusitem(): tstatusnotifieritem;
+begin
+ result:= tstatusnotifieritem.create();
+ result.oncontextmenu:= @dbusdocontextmenu;
+ result.onactivate:= @dbusdoactivate;
+ result.onsecondaryactivate:= @dbusdosecondaryactivate;
+ result.onmenubuild:= @dbusbuildmenu;
+ result.onmenuclick:= @dbusmenuclick;
+end;
+
+procedure ttraywidget.dbusbuildmenu(const sender: tdbusmenu;
+                                      var aitems: dbusmenuitemarty);
+
+ procedure additems(const amenu: tmenuitems; const aparent: int32);
+ var
+  i1,n1: int32;
+  m1: tmenuitem;
+ begin
+  for i1:= 0 to amenu.count-1 do begin
+   m1:= amenu[i1];
+   if m1.visible then begin
+    n1:= length(aitems);
+    setlength(aitems,n1+1);
+    aitems[n1].caption:= m1.caption;
+    aitems[n1].parent:= aparent;
+    aitems[n1].separator:= mao_separator in m1.options;
+    aitems[n1].enabled:= m1.enabled;
+    aitems[n1].checkable:= m1.options * [mao_checkbox,mao_radiobutton] <> [];
+    aitems[n1].radio:= mao_radiobutton in m1.options;
+    aitems[n1].checked:= m1.checked;
+    aitems[n1].data:= m1;
+    if m1.count > 0 then begin
+     additems(m1.submenu,n1+1);        //id of this item = n1+1
+    end;
+   end;
+  end;
+ end;
+
+begin
+ aitems:= nil;
+ if (popupmenu <> nil) and (popupmenu.menu <> nil) then begin
+  popupmenu.doupdate();
+  additems(popupmenu.menu.submenu,0);
+ end;
+end;
+
+procedure ttraywidget.dbusmenuclick(const sender: tdbusmenu;
+                                      const aitem: dbusmenuitemty);
+begin
+ if aitem.data <> nil then begin
+  tmenuitem(aitem.data).asyncexecute();   //runs in the main event loop
+ end;
+end;
+
 procedure ttraywidget.dbusdocontextmenu(const sender: tstatusnotifieritem;
                const apos: pointty);
 begin

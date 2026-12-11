@@ -17,7 +17,7 @@ unit msestatusnotifieritem;
 interface
 uses
  msedbusinterface,msestrings,msetypes,msebitmap,msedbus,msegraphutils,
- mseevent;
+ mseevent,msedbusmenu;
 type
  desktopkindty = (desk_none,desk_freedesktop,desk_kde);
 
@@ -53,15 +53,19 @@ type
    ficonpixmap: iconpixmaparty;
    foverlayiconname: string;
    foverlayiconpixmap: iconpixmaparty;
-   fatentioniconname: string;
-   fatentioniconpixmap: iconpixmaparty;
-   fatentionmoviename: string;
+   fattentioniconname: string;
+   fattentioniconpixmap: iconpixmaparty;
+   fattentionmoviename: string;
    ftooltip: tooltipinfoty;
    factive: boolean;
    foncontextmenu: statusnotifierposprocty;
    fonactivate: statusnotifierposprocty;
    fmessageid: card32;
    fonsecondaryactivate: statusnotifierposprocty;
+   fmenu: tdbusmenu;
+   fonmenubuild: dbusmenubuildeventty;
+   fonmenuclick: dbusmenuclickeventty;
+   procedure setmenuvariant(var avalue: variantvaluety);
    function getcategory: string;
    function getid: string;
    procedure setactive(const avalue: boolean);
@@ -89,6 +93,12 @@ type
    constructor create();
    destructor destroy(); override;
    function checkdesktop(): boolean;
+   procedure menuchanged();    //call after the context menu has been changed
+   property onmenubuild: dbusmenubuildeventty read fonmenubuild
+                                                     write fonmenubuild;
+                //must be set before active:= true, no event -> no menu
+   property onmenuclick: dbusmenuclickeventty read fonmenuclick
+                                                     write fonmenuclick;
    property desktopkind: desktopkindty read fdesktopkind;
    function showmessage(const message: msestring; const title: msestring;
                           out messageid: card32;
@@ -108,9 +118,9 @@ type
    procedure setIconPixmap(const avalue: iconpixmaparty);
    procedure setOverlayIconName(const avalue: string);
    procedure setOverlayIconPixmap(const avalue: iconpixmaparty);
-   procedure setAtentionIconName(const avalue: string);
-   procedure setAtentionIconPixmap(const avalue: iconpixmaparty);
-   procedure setAtentionMovieName(const avalue: string);
+   procedure setAttentionIconName(const avalue: string);
+   procedure setAttentionIconPixmap(const avalue: iconpixmaparty);
+   procedure setAttentionMovieName(const avalue: string);
    property ToolTip: tooltipinfoty read ftooltip;
    property oncontextmenu: statusnotifierposprocty read foncontextmenu
                                                         write foncontextmenu;
@@ -128,9 +138,9 @@ type
    property IconPixmap: iconpixmaparty read ficonpixmap;
    property OverlayIconName: string read foverlayiconname;
    property OverlayIconPixmap: iconpixmaparty read foverlayiconpixmap;
-   property AtentionIconName: string read fatentioniconname;
-   property AtentionIconPixmap: iconpixmaparty read fatentioniconpixmap;
-   property AtentionMovieName: string read fatentionmoviename;
+   property AttentionIconName: string read fattentioniconname;
+   property AttentionIconPixmap: iconpixmaparty read fattentioniconpixmap;
+   property AttentionMovieName: string read fattentionmoviename;
  end;
 
 function bitmaptoiconpixmap(const abitmap: tmaskedbitmap): iconpixmapty;
@@ -143,68 +153,58 @@ type
  pdbuspixelty = ^dbuspixelty;
 
 function bitmaptoiconpixmap(const abitmap: tmaskedbitmap): iconpixmapty;
- //reads the pixels as they are, without changing kind or mask kind
 var
- x,y,idx: int32;
- c1,c2: colorty;
- a1: card8;
- m1: tbitmap;
- hasmask: boolean;
-
- function toalpha(const acolor: colorty; const akind: bitmapkindty): card8;
- begin
-  if akind = bmk_mono then begin
-   if acolor = cl_1 then begin
-    result:= $ff;
-   end
-   else begin
-    result:= 0;
-   end;
-  end
-  else begin
-   result:= (acolor shr 8) and $ff; //gray: all channels equal, rgb: green
-  end;
- end;
-
+  bmp1: tmaskedbitmap;
+  i1, x: int32;
+  idx: integer;
+  p1a: prgbtriplety;
+  p2: pcard8;
 begin
- result.cx:= abitmap.width;
- result.cy:= abitmap.height;
- setlength(result.data,result.cx*result.cy*4);
- if (result.cx <= 0) or (result.cy <= 0) then begin
-  exit;
- end;
- hasmask:= abitmap.masked;
- m1:= nil;
- if hasmask then begin
-  m1:= abitmap.mask;
-  hasmask:= (m1 <> nil) and (m1.width = result.cx) and (m1.height = result.cy);
- end;
- idx:= 0;
- for y:= 0 to result.cy-1 do begin
-  for x:= 0 to result.cx-1 do begin
-   c1:= abitmap.pixel[makepoint(x,y)];
-   if abitmap.kind = bmk_mono then begin
-    if c1 = cl_1 then begin
-     c1:= $ffffff;
-    end
-    else begin
-     c1:= 0;
+  bmp1:= tmaskedbitmap.create(abitmap.kind);
+  try
+    bmp1.assign(abitmap);
+    bmp1.kind:= bmk_rgb;
+    
+    result.cx:= abitmap.width;
+    result.cy:= abitmap.height;
+    setlength(result.data, result.cx * result.cy * 4);
+    
+    if (result.cx > 0) and (result.cy > 0) then begin
+      idx := 0;
+      if bmp1.masked then begin
+        bmp1.graymask:= true;
+        for i1:= 0 to result.cy - 1 do begin
+          p1a:= bmp1.scanline[i1];
+          p2:= bmp1.mask.scanline[i1];
+          for x := 0 to result.cx - 1 do begin
+            // Strictly order byte-by-byte into the variant buffer array
+            result.data[idx]   := p2^;        // Alpha
+            result.data[idx+1] := p1a^.red;   // Red
+            result.data[idx+2] := p1a^.green; // Green
+            result.data[idx+3] := p1a^.blue;  // Blue
+            inc(idx, 4);
+            inc(p1a);
+            inc(p2);
+          end;
+        end;
+      end
+      else begin
+        for i1:= 0 to result.cy - 1 do begin
+          p1a:= bmp1.scanline[i1];
+          for x := 0 to result.cx - 1 do begin
+            result.data[idx]   := $ff;        // Fully Opaque Alpha
+            result.data[idx+1] := p1a^.red;   // Red
+            result.data[idx+2] := p1a^.green; // Green
+            result.data[idx+3] := p1a^.blue;  // Blue
+            inc(idx, 4);
+            inc(p1a);
+          end;
+        end;
+      end;
     end;
-   end;
-   if hasmask then begin
-    c2:= m1.pixel[makepoint(x,y)];
-    a1:= toalpha(c2,m1.kind);
-   end
-   else begin
-    a1:= $ff;
-   end;
-   result.data[idx]:= a1;                    //alpha
-   result.data[idx+1]:= (c1 shr 16) and $ff; //red
-   result.data[idx+2]:= (c1 shr 8) and $ff;  //green
-   result.data[idx+3]:= c1 and $ff;          //blue
-   inc(idx,4);
+  finally
+    bmp1.free;
   end;
- end;
 end;
 
 const
@@ -290,6 +290,7 @@ end;
 
 destructor tstatusnotifieritem.destroy();
 begin
+ freeandnil(fmenu);
  inherited;
  active:= false;
  freeandnil(fservice); //in case of checkdesktop out of setactive
@@ -388,6 +389,7 @@ procedure tstatusnotifieritem.setactive(const avalue: boolean);
 begin
  if avalue <> factive then begin
   if factive then begin
+   freeandnil(fmenu);
    fservice.destroy;
    fservice:= nil;
    factive:= false;
@@ -395,9 +397,31 @@ begin
   else begin
    if checkdesktop() then begin
     factive:= true;
+    if assigned(fonmenubuild) and (fmenu = nil) then begin
+     fmenu:= tdbusmenu.create(fservice);     //registers itself
+     fmenu.onbuild:= fonmenubuild;
+     fmenu.onclick:= fonmenuclick;
+    end;
     fservice.registerobject(idbusobject(self));
    end;
   end;
+ end;
+end;
+
+procedure tstatusnotifieritem.setmenuvariant(var avalue: variantvaluety);
+begin                       //literals, the variant keeps only the pointer
+ if fmenu <> nil then begin
+  setvariantvalue('/MenuBar',avalue,[vf_objpath,vf_var]);
+ end
+ else begin
+  setvariantvalue('/NO_DBUSMENU',avalue,[vf_objpath,vf_var]);
+ end;
+end;
+
+procedure tstatusnotifieritem.menuchanged();
+begin
+ if fmenu <> nil then begin
+  fmenu.update();
  end;
 end;
 
@@ -442,7 +466,7 @@ begin
  end;
  with props[1] do begin
   name:= 'Menu';
-  setvariantvalue('/NO_DBUSMENU',value,[vf_objpath,vf_var]);   //no dbusmenu
+  setmenuvariant(value);
  end;
  with props[2] do begin
   name:= 'IconThemePath';
@@ -459,7 +483,7 @@ begin
  end
  else begin
   if aname = 'Menu' then begin
-   setvariantvalue('/NO_DBUSMENU',avalue,[vf_objpath,vf_var]);
+   setmenuvariant(avalue);
   end
   else begin
    if aname = 'IconThemePath' then begin
@@ -611,22 +635,22 @@ begin
  propchangesignal('NewOverlayIcon');
 end;
 
-procedure tstatusnotifieritem.setAtentionIconName(const avalue: string);
+procedure tstatusnotifieritem.setAttentionIconName(const avalue: string);
 begin
- fatentioniconname:= avalue;
+ fattentioniconname:= avalue;
  propchangesignal('NewAttentionIcon');
 end;
 
-procedure tstatusnotifieritem.setAtentionIconPixmap(
+procedure tstatusnotifieritem.setAttentionIconPixmap(
               const avalue: iconpixmaparty);
 begin
- fatentioniconpixmap:= avalue;
+ fattentioniconpixmap:= avalue;
  propchangesignal('NewAttentionIcon');
 end;
 
-procedure tstatusnotifieritem.setAtentionMovieName(const avalue: string);
+procedure tstatusnotifieritem.setAttentionMovieName(const avalue: string);
 begin
- fatentionmoviename:= avalue;
+ fattentionmoviename:= avalue;
 end;
 
 procedure tstatusnotifieritem.setToolTip(const avalue: tooltipinfoty);
