@@ -13,7 +13,7 @@ program atspitest;
 uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
- msedataedits,msegraphedits,msemenus,mseact,mseatspi,sysutils;
+ msedataedits,msegraphedits,msemenus,msetabs,mseact,mseatspi,sysutils;
 
 var
  sdldebug: boolean = true;
@@ -70,6 +70,7 @@ var
  ed: tstringedit;
  cb1,cb2: tbooleanedit;
  mm: tmainmenu;
+ tb: ttabbar;
  tester: ttester;
 begin
  atspidebug:= sdldebug;
@@ -79,7 +80,7 @@ begin
  say('1a form created');
  fo.caption:= 'atspitest';
  fo.bounds_cx:= 400;
- fo.bounds_cy:= 260;
+ fo.bounds_cy:= 300;
  lab:= tlabel.create(fo);
  lab.parentwidget:= fo;
  lab.caption:= 'Hello from MSEgui';
@@ -121,6 +122,15 @@ begin
  cb2.bounds_y:= 180;
  cb2.bounds_cx:= 200;
  cb2.bounds_cy:= 24;
+ tb:= ttabbar.create(fo);
+ tb.parentwidget:= fo;
+ tb.optionswidget:= defaultoptionswidget;     //allow focus (default is no focus)
+ tb.bounds_x:= 10;
+ tb.bounds_y:= 220;
+ tb.bounds_cx:= 300;
+ tb.bounds_cy:= 26;
+ tb.tabs.additems(['One','Two','Three','Four']);
+ tb.tabs[3].state:= [ts_disabled];
  say('1c2 creating menu');
  mm:= tmainmenu.create(fo);
  mm.menu.submenu.insert(0,['&File','&Edit'],[],[],[]);

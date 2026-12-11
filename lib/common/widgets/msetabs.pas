@@ -410,6 +410,7 @@ type
    function tabatpos(const apos: pointty; const enabledonly: boolean = false): integer;
    procedure movetab(curindex,newindex: integer);
    function activetag: integer; //0 if no activetab, activetab.tag otherwise
+   function assistivetabrect(const aindex: int32): rectty;
    procedure dragevent(var info: draginfoty); override;
    property activetab: integer read getactivetab write setactivetab;
    property tabs: ttabs read flayoutinfo.tabs write settabs;
@@ -1042,7 +1043,7 @@ type
 
 implementation
 uses
- sysutils,msearrayutils,msekeyboard,msestockobjects,msebits;
+ sysutils,msearrayutils,msekeyboard,msestockobjects,msebits,mseassistiveserver;
 
 type
  twidget1 = class(twidget);
@@ -2939,10 +2940,25 @@ begin
  end;
 end;
 
+function tcustomtabbar.assistivetabrect(const aindex: int32): rectty;
+begin
+ checklayout;
+ result:= nullrect;
+ with flayoutinfo do begin
+  if (aindex >= 0) and (aindex <= high(cells)) then begin
+   result:= cells[aindex].ca.dim;
+   addpoint1(result.pos,clientpos);       //widget relative
+  end;
+ end;
+end;
+
 procedure tcustomtabbar.doactivetabchanged;
 begin
  if canevent(tmethod(fonactivetabchange)) then begin
   fonactivetabchange(self);
+ end;
+ if (assistiveserver <> nil) and canassistive() then begin
+  assistiveserver.doitementer(getiassistiveclient(),flayoutinfo.cells,activetab);
  end;
 end;
 
@@ -5300,7 +5316,7 @@ function tcustomtabwidget.gettab_font: ttab_font;
 begin
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  result:= ttab_font(ftabs.font);
  {$pop}
 {$warnings on}
@@ -5310,7 +5326,7 @@ procedure tcustomtabwidget.settab_font(const avalue: ttab_font);
 begin
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  ftabs.font:= twidgetfont(avalue);
  {$pop}
 {$warnings on}
@@ -5325,7 +5341,7 @@ function tcustomtabwidget.gettab_fonttab: ttab_fonttab;
 begin
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  result:= ttab_fonttab(ftabs.tabs.font);
  {$pop}
 {$warnings on}
@@ -5335,7 +5351,7 @@ procedure tcustomtabwidget.settab_fonttab(const avalue: ttab_fonttab);
 begin
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  ftabs.tabs.font:= ttabsfont(avalue);
   {$pop}
 {$warnings on}
@@ -5350,7 +5366,7 @@ function tcustomtabwidget.gettab_fontactivetab: ttab_fontactivetab;
 begin
 {$warnings off}
  {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  result:= ttab_fontactivetab(ftabs.tabs.fontactive);
   {$pop}
 {$warnings on}
@@ -5360,7 +5376,7 @@ procedure tcustomtabwidget.set_tabfontactivetab(const avalue: ttab_fontactivetab
 begin
 {$warnings off}
   {$push}
-    {$objectChecks off}          
+    {$objectChecks off}
  ftabs.tabs.fontactive:= ttabsfontactive(avalue);
  {$pop}
 {$warnings on}

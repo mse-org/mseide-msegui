@@ -42,7 +42,8 @@ implementation
 uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
- msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetimer;
+ msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetabs,
+ msetimer;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -65,6 +66,8 @@ const
  role_frame = 23;
  role_label = 29;
  role_menu = 33;
+ role_page_tab = 37;
+ role_page_tab_list = 38;
  role_panel = 39;
  role_push_button = 43;
  role_radio_button = 44;
@@ -215,6 +218,7 @@ type
    fobjects: array of tatspiobject;
    fnextid: int32;
    flastmenuitem: tatspiobject;
+   flasttab: tatspiobject;
    fdesktopname: string;
    fdesktoppath: string;
    flasterror: string;
@@ -657,6 +661,10 @@ begin
   end;
   exit;
  end;
+ if w is tcustomtabbar then begin
+  result:= role_page_tab_list;
+  exit;
+ end;
  fl:= ac(w).getassistiveflags();
  if not (asf_toplevel in fl) and (w is tcustombooleanedit) then begin
   if w is tcustombooleaneditradio then begin
@@ -719,6 +727,8 @@ begin
   role_panel: result:= 'panel';
   role_push_button: result:= 'push button';
   role_table: result:= 'table';
+  role_page_tab: result:= 'page tab';
+  role_page_tab_list: result:= 'page tab list';
   role_menu_bar: result:= 'menu bar';
   role_menu_item: result:= 'menu item';
   role_check_menu_item: result:= 'check menu item';
@@ -783,6 +793,75 @@ begin
           (tmenuitemcracker(item1).finfo.options *
                                   [mao_checkbox,mao_radiobutton] <> []) and
           (as_checked in tmenuitemcracker(item1).finfo.state);
+end;
+
+function tabcount(const w: twidget): int32;
+begin
+ result:= 0;
+//tabs is nil while the tab bar is destroyed
+ if (w is tcustomtabbar) and (tcustomtabbar(w).tabs <> nil) then begin
+  result:= tcustomtabbar(w).tabs.count;
+ end;
+end;
+
+function tabof(const w: twidget; const aindex: int32): ttab;
+begin
+ result:= nil;
+ if (w is tcustomtabbar) and (tcustomtabbar(w).tabs <> nil) and
+         (aindex >= 0) and (aindex < tcustomtabbar(w).tabs.count) then begin
+  result:= tcustomtabbar(w).tabs[aindex];
+ end;
+end;
+
+function tabcaption(const atab: ttab): msestring;
+var
+ i1: int32;
+begin
+ result:= '';
+ if atab <> nil then begin
+  result:= atab.caption;
+  for i1:= length(result) downto 1 do begin    //remove hotkey markers
+   if result[i1] = '&' then begin
+    delete(result,i1,1);
+   end;
+  end;
+ end;
+end;
+
+function virtualitemvalid(const w: twidget; const aindex: int32): boolean;
+         //menu item or tab exists
+begin
+ result:= (menuitemof(w,aindex) <> nil) or (tabof(w,aindex) <> nil);
+end;
+
+procedure tabstates(const w: twidget; const aindex: int32;
+                                           var states: array of card32);
+var
+ tab1: ttab;
+begin
+ states[0]:= 0;
+ states[1]:= 0;
+ tab1:= tabof(w,aindex);
+ if tab1 = nil then begin
+  exit;
+ end;
+ if not (ts_disabled in tab1.state) and w.enabled then begin
+  setstatebit(states,state_enabled);
+  setstatebit(states,state_sensitive);
+  setstatebit(states,state_selectable);
+  setstatebit(states,state_focusable);
+ end;
+ if not (ts_invisible in tab1.state) and w.showing then begin
+  setstatebit(states,state_showing);
+  setstatebit(states,state_visible);
+ end;
+ setstatebit(states,state_opaque);
+ if tcustomtabbar(w).activetab = aindex then begin
+  setstatebit(states,state_selected);
+  if w.focused then begin
+   setstatebit(states,state_focused);
+  end;
+ end;
 end;
 
 procedure menuitemstates(const w: twidget; const aindex: int32;
@@ -858,7 +937,7 @@ begin
   if fitemindex >= 0 then begin
    fhastext:= false;
    fhasaction:= true;
-   fchecked:= menuitemchecked(fwidget,fitemindex);
+   fchecked:= menuitemchecked(fwidget,fitemindex);   //false for tabs
   end
   else begin
    fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
@@ -886,8 +965,11 @@ end;
 
 function tatspiobject.defunct(): boolean;
 begin
+ //a widget in twidget.destroy is gone already, the destructors of the
+ //descendants have freed their data (for example the tabs of a tab bar)
  result:= not fisroot and ((fwidget = nil) or
-          ((fitemindex >= 0) and (menuitemof(fwidget,fitemindex) = nil)));
+          (ws_destroying in fwidget.widgetstate) or
+          ((fitemindex >= 0) and not virtualitemvalid(fwidget,fitemindex)));
 end;
 
 function tatspiobject.getobjectpath(): string;
@@ -954,7 +1036,12 @@ begin
     result:= menuitemcount(fwidget);
    end
    else begin
-    result:= fwidget.widgetcount;
+    if fwidget is tcustomtabbar then begin
+     result:= tabcount(fwidget);
+    end
+    else begin
+     result:= fwidget.widgetcount;
+    end;
    end;
   end;
  end;
@@ -988,8 +1075,15 @@ begin
      end;
     end
     else begin
-     if aindex < fwidget.widgetcount then begin
-      result:= server.objectforwidget(fwidget.widgets[aindex]);
+     if fwidget is tcustomtabbar then begin
+      if aindex < tabcount(fwidget) then begin
+       result:= server.objectforitem(fwidget,aindex);
+      end;
+     end
+     else begin
+      if aindex < fwidget.widgetcount then begin
+       result:= server.objectforwidget(fwidget.widgets[aindex]);
+      end;
      end;
     end;
    end;
@@ -1042,12 +1136,17 @@ begin
  end
  else begin
   if fitemindex >= 0 then begin
-   item1:= menuitemof(fwidget,fitemindex);
-   if item1 <> nil then begin
-    result:= menuitemrole(item1);
+   if fwidget is tcustomtabbar then begin
+    result:= role_page_tab;
    end
    else begin
-    result:= role_menu_item;
+    item1:= menuitemof(fwidget,fitemindex);
+    if item1 <> nil then begin
+     result:= menuitemrole(item1);
+    end
+    else begin
+     result:= role_menu_item;
+    end;
    end;
   end
   else begin
@@ -1059,7 +1158,13 @@ end;
 function tatspiobject.objscreenrect(): rectty;
 begin
  if fitemindex >= 0 then begin
-  result:= translatewidgetrect(menucellrect(fwidget,fitemindex),fwidget,nil);
+  if fwidget is tcustomtabbar then begin
+   result:= translatewidgetrect(
+                tcustomtabbar(fwidget).assistivetabrect(fitemindex),fwidget,nil);
+  end
+  else begin
+   result:= translatewidgetrect(menucellrect(fwidget,fitemindex),fwidget,nil);
+  end;
  end
  else begin
   result:= fwidget.widgetscreenrect;
@@ -1069,7 +1174,12 @@ end;
 function tatspiobject.objparentrect(): rectty;
 begin
  if fitemindex >= 0 then begin
-  result:= menucellrect(fwidget,fitemindex);
+  if fwidget is tcustomtabbar then begin
+   result:= tcustomtabbar(fwidget).assistivetabrect(fitemindex);
+  end
+  else begin
+   result:= menucellrect(fwidget,fitemindex);
+  end;
  end
  else begin
   result:= fwidget.widgetrect;
@@ -1083,8 +1193,14 @@ begin
  result:= false;
  if fwidget <> nil then begin
   if fitemindex >= 0 then begin
-   item1:= menuitemof(fwidget,fitemindex);
-   result:= (item1 <> nil) and item1.canactivate;
+   if fwidget is tcustomtabbar then begin
+    result:= (tabof(fwidget,fitemindex) <> nil) and
+          not (ts_disabled in tabof(fwidget,fitemindex).state);
+   end
+   else begin
+    item1:= menuitemof(fwidget,fitemindex);
+    result:= (item1 <> nil) and item1.canactivate;
+   end;
   end
   else begin
    result:= fwidget.enabled;
@@ -1098,13 +1214,20 @@ var
 begin
  if (fwidget <> nil) and not defunct() then begin
   if fitemindex >= 0 then begin
-   item1:= menuitemof(fwidget,fitemindex);
-   if (item1 <> nil) and item1.canactivate then begin
-    if menuitemhassubmenu(item1) then begin
-     tpopupmenuwidget(fwidget).activeitem:= fitemindex;   //opens the submenu
-    end
-    else begin
-     item1.asyncexecute();
+   if fwidget is tcustomtabbar then begin
+    if actionenabled() then begin
+     tcustomtabbar(fwidget).activetab:= fitemindex;
+    end;
+   end
+   else begin
+    item1:= menuitemof(fwidget,fitemindex);
+    if (item1 <> nil) and item1.canactivate then begin
+     if menuitemhassubmenu(item1) then begin
+      tpopupmenuwidget(fwidget).activeitem:= fitemindex;   //opens the submenu
+     end
+     else begin
+      item1.asyncexecute();
+     end;
     end;
    end;
   end
@@ -1125,7 +1248,12 @@ begin
   s1:= '';
   if fwidget <> nil then begin
    if fitemindex >= 0 then begin
-    s1:= menuitemcaption(menuitemof(fwidget,fitemindex));
+    if fwidget is tcustomtabbar then begin
+     s1:= tabcaption(tabof(fwidget,fitemindex));
+    end
+    else begin
+     s1:= menuitemcaption(menuitemof(fwidget,fitemindex));
+    end;
    end
    else begin
     if not ismenuwidget(fwidget) then begin
@@ -1508,7 +1636,12 @@ begin
  end
  else begin
   if fitemindex >= 0 then begin
-   menuitemstates(fwidget,fitemindex,states);
+   if fwidget is tcustomtabbar then begin
+    tabstates(fwidget,fitemindex,states);
+   end
+   else begin
+    menuitemstates(fwidget,fitemindex,states);
+   end;
   end
   else begin
    widgetstates(fwidget,states);
@@ -1649,7 +1782,12 @@ begin
  end;
  if newreply(amessage,r) then begin
   if fitemindex >= 0 then begin
-   tpopupmenuwidget(fwidget).activeitem:= fitemindex;
+   if fwidget is tcustomtabbar then begin
+    runaction();
+   end
+   else begin
+    tpopupmenuwidget(fwidget).activeitem:= fitemindex;
+   end;
    appendbool(r.iter,true);
   end
   else begin
@@ -2019,6 +2157,7 @@ begin
  end;
  fobjects:= nil;
  flastmenuitem:= nil;
+ flasttab:= nil;
  froot:= nil;
  fa11y.free();
  fa11y:= nil;
@@ -2089,6 +2228,9 @@ begin
    if (fobjects[i1].itemindex >= 0) and fobjects[i1].defunct() then begin
     if fobjects[i1] = flastmenuitem then begin
      flastmenuitem:= nil;
+    end;
+    if fobjects[i1] = flasttab then begin
+     flasttab:= nil;
     end;
     fobjects[i1].free();
    end
@@ -2289,16 +2431,29 @@ procedure tatspiserver.dofocuschanged(const sender: iassistiveclient;
                                 const oldwidget,newwidget: iassistiveclient);
 var
  o1: tatspiobject;
+ w1: twidget;
 begin
  dbg('dofocuschanged');
  checkmenuchecked();
  if (oldwidget <> nil) and (oldwidget.getassistivewidget() <> nil) then begin
   o1:= objectforwidget(twidget(oldwidget.getassistivewidget()));
   emitevent(o1,ifeventobject,'StateChanged','focused',0,0);
+  if (flasttab <> nil) and not flasttab.defunct() and
+         (flasttab.widget = twidget(oldwidget.getassistivewidget())) then begin
+   emitevent(flasttab,ifeventobject,'StateChanged','focused',0,0);
+  end;
  end;
  if (newwidget <> nil) and (newwidget.getassistivewidget() <> nil) then begin
   o1:= objectforwidget(twidget(newwidget.getassistivewidget()));
   emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+  w1:= twidget(newwidget.getassistivewidget());
+  if (w1 is tcustomtabbar) and (tcustomtabbar(w1).activetab >= 0) then begin
+   o1:= objectforitem(w1,tcustomtabbar(w1).activetab);
+   if (o1 <> nil) and not o1.defunct() then begin
+    flasttab:= o1;
+    emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+   end;
+  end;
  end;
  if fnext <> nil then begin
   fnext.dofocuschanged(sender,oldwidget,newwidget);
@@ -2483,7 +2638,30 @@ end;
 
 procedure tatspiserver.doitementer(const sender: iassistiveclient;
                             const items: shapeinfoarty; const aindex: integer);
+var
+ w: twidget;
+ o1: tatspiobject;
 begin
+ if (fa11y <> nil) and (sender <> nil) and (aindex >= 0) and
+                                (sender.getassistivewidget() <> nil) then begin
+  w:= twidget(sender.getassistivewidget());
+  //tab bars: ignore mouse hovering over inactive tabs
+  if (w is tcustomtabbar) and (tcustomtabbar(w).activetab = aindex) then begin
+   dbg('doitementer tab '+inttostr(aindex));
+   o1:= objectforitem(w,aindex);
+   if (o1 <> nil) and not o1.defunct() and (o1 <> flasttab) then begin
+    if (flasttab <> nil) and not flasttab.defunct() then begin
+     emitevent(flasttab,ifeventobject,'StateChanged','selected',0,0);
+     emitevent(flasttab,ifeventobject,'StateChanged','focused',0,0);
+    end;
+    flasttab:= o1;
+    emitevent(o1,ifeventobject,'StateChanged','selected',1,0);
+    if w.focused then begin
+     emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+    end;
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.doitementer(sender,items,aindex);
  end;
