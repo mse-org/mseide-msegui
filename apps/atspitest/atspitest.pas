@@ -1,16 +1,19 @@
-{ AT-SPI step 3 (batch A): test program for mseatspi.pas.
-  Shows a window with a label, a button, an edit field and two check boxes
-  and publishes them on the accessibility bus. Start Orca (orca &) and then
+{ AT-SPI step 3 (batches A and B1): test program for mseatspi.pas.
+  Shows a window with a main menu, a label, a button, an edit field and two
+  check boxes and publishes them on the accessibility bus. Start Orca (orca &) and then
   ./atspitest > /tmp/atspitest.log 2>&1 &
   Things to try: type and delete characters in the edit field (Orca echoes
   them), toggle a check box with the space key ("checked" / "not checked"),
-  press the button with Orca's "click" command (log: "button executed"). }
+  press the button with Orca's "click" command (log: "button executed").
+  Menus: press F10 (or Alt+F), walk through the menu bar and the menus with
+  the arrow keys. Orca should speak the items, for example "Open, menu item",
+  "Wrap lines, check menu item, not checked", "Disabled item, dimmed". }
 program atspitest;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
- msedataedits,msegraphedits,mseatspi,sysutils;
+ msedataedits,msegraphedits,msemenus,mseact,mseatspi,sysutils;
 
 var
  sdldebug: boolean = true;
@@ -30,6 +33,7 @@ type
    procedure dotimer(const sender: tobject);
   public
    procedure doexec(const sender: tobject);
+   procedure doexit(const sender: tobject);
    procedure start();
  end;
 
@@ -41,6 +45,12 @@ end;
 procedure ttester.doexec(const sender: tobject);
 begin
  say('button executed');
+end;
+
+procedure ttester.doexit(const sender: tobject);
+begin
+ say('exit menu item executed');
+ application.terminate();
 end;
 
 procedure ttester.dotimer(const sender: tobject);
@@ -59,6 +69,7 @@ var
  but: tbutton;
  ed: tstringedit;
  cb1,cb2: tbooleanedit;
+ mm: tmainmenu;
  tester: ttester;
 begin
  atspidebug:= sdldebug;
@@ -110,10 +121,26 @@ begin
  cb2.bounds_y:= 180;
  cb2.bounds_cx:= 200;
  cb2.bounds_cy:= 24;
+ say('1c2 creating menu');
+ mm:= tmainmenu.create(fo);
+ mm.menu.submenu.insert(0,['&File','&Edit'],[],[],[]);
+ mm.menu.submenu[0].submenu.insert(0,['&Open','&Save','E&xit'],[],[],[]);
+ mm.menu.submenu[0].submenu[0].onexecute:= @tester.doexec;
+ mm.menu.submenu[0].submenu[1].onexecute:= @tester.doexec;
+ mm.menu.submenu[0].submenu[2].onexecute:= @tester.doexit;
+ mm.menu.submenu[1].submenu.insert(0,['&Wrap lines','&Big font','&Small font',
+                                                  '&Disabled item'],[],[],[]);
+ mm.menu.submenu[1].submenu[0].options:= [mao_checkbox];
+ mm.menu.submenu[1].submenu[1].options:= [mao_radiobutton];
+ mm.menu.submenu[1].submenu[2].options:= [mao_radiobutton];
+ mm.menu.submenu[1].submenu[3].state:= [as_disabled];
+ fo.mainmenu:= mm;
  say('1d showing');
  fo.show();
  tester.start();
  say('2 running');
  application.run();
  say('3 finished');
+ atspidisable();
+ say('4 atspi stopped');
 end.
