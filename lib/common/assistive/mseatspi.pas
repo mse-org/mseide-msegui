@@ -3925,7 +3925,49 @@ begin
  result:= lasterror;
 end;
 
+type
+ tatspiautostarter = class
+  private
+   ftimer: tsimpletimer;
+   procedure dotimer(const sender: tobject);
+  public
+   constructor create();
+   destructor destroy(); override;
+ end;
+
+var
+ autostarter: tatspiautostarter;
+
+constructor tatspiautostarter.create();
+begin
+ inherited;
+ ftimer:= tsimpletimer.create(1000000,@dotimer,true,[to_single]);
+end;
+
+destructor tatspiautostarter.destroy();
+begin
+ ftimer.free();
+ inherited;
+end;
+
+procedure tatspiautostarter.dotimer(const sender: tobject);
+begin
+ if atspienable() then begin
+  dbg('autostart: AT-SPI enabled');
+ end
+ else begin
+  writeln(stderr,'AT-SPI: '+atspilasterror());
+ end;
+end;
+
+initialization
+ if (getenvironmentvariable('MSEATSPI') <> '') and
+                         (getenvironmentvariable('MSEATSPI') <> '0') then begin
+  autostarter:= tatspiautostarter.create();     //start when the program runs
+ end;
+
 finalization
+ autostarter.free();
  server.free();
  freeandnil(actiontimer);
  freeandnil(actionrunner);
