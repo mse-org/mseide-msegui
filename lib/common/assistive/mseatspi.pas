@@ -43,7 +43,7 @@ uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
  msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetabs,
- mseeditglob,msegridsglob,msetimer,mseedit,mseinplaceedit;
+ mseeditglob,msegridsglob,msetimer,mseedit,mseinplaceedit,msereal;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -55,6 +55,7 @@ const
  ifaction = 'org.a11y.atspi.Action';
  iftable = 'org.a11y.atspi.Table';
  iftablecell = 'org.a11y.atspi.TableCell';
+ ifvalue = 'org.a11y.atspi.Value';
  gridheadermark = -2;      //itemcol of the column header objects
  iftext = 'org.a11y.atspi.Text';
  ifapplication = 'org.a11y.atspi.Application';
@@ -66,6 +67,8 @@ const
  role_entry = 79;
  role_check_box = 7;
  role_column_header = 10;
+ role_progress_bar = 42;
+ role_slider = 51;
  role_filler = 20;
  role_frame = 23;
  role_label = 29;
@@ -133,6 +136,7 @@ type
    fitemcol: int32;         //column of a grid cell
    fhastable: boolean;
    fhastablecell: boolean;
+   fhasvalue: boolean;
    fsel1,fsel2: int32;      //last reported text selection, -1: none
    function defunct(): boolean;
    function getobjectpath(): string;
@@ -181,6 +185,8 @@ type
                                                        const avalue: string);
    procedure replyvariantposition(const amessage: pdbusmessage;
                                    const arow,acol: int32);
+   procedure replyvariantdouble(const amessage: pdbusmessage;
+                                                   const avalue: real);
    procedure replyvariantint(const amessage: pdbusmessage;
                                                        const avalue: int32);
    procedure replyvariantref(const amessage: pdbusmessage;
@@ -298,6 +304,8 @@ type
    procedure emitevent(const aobj: tatspiobject; const ainterface: string;
                 const amember: string; const adetail: string;
                                                  const d1,d2: int32);
+   procedure emitvaluechanged(const aobj: tatspiobject;
+                                                   const avalue: real);
    procedure emittextchanged(const aobj: tatspiobject; const adetail: string;
                     const aoffset,alength: int32; const atext: msestring);
    function objectforclient(const sender: iassistiveclient): tatspiobject;
@@ -725,6 +733,14 @@ begin
   result:= role_page_tab_list;
   exit;
  end;
+ if w is tcustomslider then begin
+  result:= role_slider;
+  exit;
+ end;
+ if w is tcustomprogressbar then begin
+  result:= role_progress_bar;
+  exit;
+ end;
  fl:= ac(w).getassistiveflags();
  if not (asf_toplevel in fl) and (w is tcustombooleanedit) then begin
   if w is tcustombooleaneditradio then begin
@@ -787,6 +803,8 @@ begin
   role_panel: result:= 'panel';
   role_push_button: result:= 'push button';
   role_table: result:= 'table';
+  role_slider: result:= 'slider';
+  role_progress_bar: result:= 'progress bar';
   role_column_header: result:= 'column header';
   role_table_cell: result:= 'table cell';
   role_page_tab: result:= 'page tab';
@@ -988,6 +1006,54 @@ begin
   setstatebit(states,state_selected);
   if w.focused then begin
    setstatebit(states,state_focused);
+  end;
+ end;
+end;
+
+function isvaluewidget(const w: twidget): boolean;
+begin
+ result:= (w <> nil) and ((w is tcustomslider) or (w is tcustomprogressbar));
+end;
+
+function widgetvalue(const w: twidget; out amin,amax,acur,astep: real): boolean;
+           //slider: 0..100 (percent), progress bar: valuestart/valuerange
+var
+ r1: realty;
+begin
+ result:= false;
+ amin:= 0;
+ amax:= 100;
+ acur:= 0;
+ astep:= 1;
+ if w is tcustomslider then begin
+  r1:= tcustomslider(w).value;
+  if r1 <> emptyreal then begin
+   acur:= round(r1*100);        //whole percent, no float noise
+  end;
+  result:= true;
+ end
+ else begin
+  if w is tcustomprogressbar then begin
+   with tcustomprogressbar(w) do begin
+    if valuerange = 0 then begin
+     amin:= 0;
+     amax:= 1;
+     astep:= 0.01;
+    end
+    else begin
+     amin:= applyrange(0.0,valuerange,valuestart);
+     amax:= applyrange(1.0,valuerange,valuestart);
+     astep:= valuerange/100;
+    end;
+    r1:= value;
+    if r1 <> emptyreal then begin
+     acur:= round(applyrange(r1,valuerange,valuestart)*100)/100;
+    end
+    else begin
+     acur:= amin;
+    end;
+   end;
+   result:= true;
   end;
  end;
 end;
@@ -1200,6 +1266,7 @@ begin
    fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
    fhasaction:= widgethasaction(fwidget);
    fhastable:= isgridwidget(fwidget);
+   fhasvalue:= isvaluewidget(fwidget);
   end;
   fiscomponent:= true;
   fwatcher:= twidgetwatcher.create(nil);
@@ -2025,6 +2092,22 @@ begin
  end;
 end;
 
+procedure tatspiobject.replyvariantdouble(const amessage: pdbusmessage;
+                                                   const avalue: real);
+var
+ r: treply;
+ sub: dbusmessageiter;
+ d1: double;
+begin
+ if newreply(amessage,r) then begin
+  d1:= avalue;
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('d'),@sub);
+  dbus_message_iter_append_basic(@sub,DBUS_TYPE_DOUBLE,@d1);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
 procedure tatspiobject.replyvariantint(const amessage: pdbusmessage;
                                                        const avalue: int32);
 var
@@ -2063,6 +2146,7 @@ procedure tatspiobject.h_propget(const amessage: pdbusmessage;
 var
  iface,name1: string;
  s1: string;
+ d1,d2,d3,d4: real;
 begin
  ahandled:= true;
  if not checkalive(amessage) then begin
@@ -2161,7 +2245,30 @@ begin
      end;
     end
     else begin
-     if (iface = iftablecell) and fhastablecell then begin
+     if (iface = ifvalue) and fhasvalue then begin
+      widgetvalue(fwidget,d1,d2,d3,d4);
+      if name1 = 'MinimumValue' then begin
+       replyvariantdouble(amessage,d1);
+      end
+      else if name1 = 'MaximumValue' then begin
+       replyvariantdouble(amessage,d2);
+      end
+      else if name1 = 'CurrentValue' then begin
+       replyvariantdouble(amessage,d3);
+      end
+      else if name1 = 'MinimumIncrement' then begin
+       replyvariantdouble(amessage,d4);
+      end
+      else if name1 = 'Text' then begin
+       replyvariantstring(amessage,floattostr(d3));
+      end
+      else begin
+       fservice.dbuserror(amessage,
+                  'org.freedesktop.DBus.Error.UnknownProperty',
+                                                       'Unknown '+name1);
+      end;
+     end
+     else if (iface = iftablecell) and fhastablecell then begin
       if (name1 = 'ColumnSpan') or (name1 = 'RowSpan') then begin
        replyvariantint(amessage,1);
       end
@@ -2428,6 +2535,9 @@ begin
   end;
   if fhastablecell then begin
    appendstring(sub,iftablecell);
+  end;
+  if fhasvalue then begin
+   appendstring(sub,ifvalue);
   end;
   dbus_message_iter_close_container(@r.iter,@sub);
   sendreply(fservice,r);
@@ -3258,6 +3368,36 @@ begin
  dbus_message_unref(m);
 end;
 
+procedure tatspiserver.emitvaluechanged(const aobj: tatspiobject;
+                                                   const avalue: real);
+var
+ m: pdbusmessage;
+ it,sub: dbusmessageiter;
+ d1: double;
+begin
+ if (aobj = nil) or (fa11y = nil) then begin
+  exit;
+ end;
+ dbg('valuechanged '+floattostr(avalue)+' from '+aobj.objectpath);
+ m:= dbus_message_new_signal(pcchar(aobj.objectpath),pcchar(ifeventobject),
+                                                     pcchar('PropertyChange'));
+ if m = nil then begin
+  exit;
+ end;
+ dbus_message_iter_init_append(m,@it);
+ appendstring(it,'accessible-value');
+ appendint(it,0);
+ appendint(it,0);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_VARIANT,pcchar('d'),@sub);
+ d1:= avalue;
+ dbus_message_iter_append_basic(@sub,DBUS_TYPE_DOUBLE,@d1);
+ dbus_message_iter_close_container(@it,@sub);
+ dbus_message_iter_open_container(@it,DBUS_TYPE_ARRAY,pcchar('{sv}'),@sub);
+ dbus_message_iter_close_container(@it,@sub);
+ fa11y.dbussend(m);
+ dbus_message_unref(m);
+end;
+
 procedure tatspiserver.emittextchanged(const aobj: tatspiobject;
                const adetail: string; const aoffset,alength: int32;
                                                     const atext: msestring);
@@ -3443,6 +3583,7 @@ procedure tatspiserver.dochange(const sender: iassistiveclient);
 var
  o1: tatspiobject;
  w1: twidget;
+ d1,d2,d3,d4: real;
 begin
  if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
   w1:= twidget(sender.getassistivewidget());
@@ -3453,6 +3594,13 @@ begin
    end
    else begin
     emitevent(o1,ifeventobject,'StateChanged','checked',0,0);
+   end;
+  end
+  else begin
+   if isvaluewidget(w1) then begin             //slider, progress bar
+    o1:= objectforwidget(w1);
+    widgetvalue(w1,d1,d2,d3,d4);
+    emitvaluechanged(o1,d3);
    end;
   end;
  end;

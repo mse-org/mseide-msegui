@@ -1,23 +1,34 @@
-{ AT-SPI step 3 (batches A and B1): test program for mseatspi.pas.
-  Shows a window with a main menu, a label, a button, an edit field and two
-  check boxes and publishes them on the accessibility bus. Start Orca (orca &) and then
-  ./atspitest > /tmp/atspitest.log 2>&1 &
-  Things to try: type and delete characters in the edit field (Orca echoes
-  them), toggle a check box with the space key ("checked" / "not checked"),
-  press the button with Orca's "click" command (log: "button executed").
-  Menus: press F10 (or Alt+F), walk through the menu bar and the menus with
-  the arrow keys. Orca should speak the items, for example "Open, menu item",
-  "Wrap lines, check menu item, not checked", "Disabled item, dimmed". }
+{ AT-SPI test program for mseatspi.pas.
+  Shows a window with a main menu, a label, a button, an edit field, two
+  check boxes, a tab bar, a string grid, a slider, a progress bar and an
+  "Advance progress" button and publishes them on the accessibility bus.
+  Start Orca (orca &) and then, in the directory of the program:
+  ./atspitest > /tmp/atspitest.log 2>&1
+  (NOATSPI=1 ./atspitest runs without AT-SPI.)
+  Things to try: type in the edit field, move with the arrow keys and with
+  Ctrl+arrow, select with Shift+arrow; toggle a check box with the space key;
+  F10 for the menus; Tab to the tab bar and the grid (arrow keys); Tab to the
+  slider (arrow keys); press "Advance progress". }
 program atspitest;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
-msegrids,mseeditglob,
- msedataedits,msegraphedits,msemenus,msetabs,mseact,mseatspi,sysutils;
+ msedataedits,msegraphedits,msemenus,mseact,msetabs,msegrids,mseeditglob,
+ mseatspi,sysutils;
 
 var
  sdldebug: boolean = true;
+ fo: tmainform;
+ lab: tlabel;
+ but,advbut: tbutton;
+ ed: tstringedit;
+ cb1,cb2: tbooleanedit;
+ mm: tmainmenu;
+ tb: ttabbar;
+ sg: tstringgrid;
+ sl: tslider;
+ pb: tprogressbar;
 
 procedure say(const atext: string);
 begin
@@ -35,8 +46,12 @@ type
   public
    procedure doexec(const sender: tobject);
    procedure doexit(const sender: tobject);
+   procedure doadvance(const sender: tobject);
    procedure start();
  end;
+
+var
+ tester: ttester;
 
 procedure ttester.start();
 begin
@@ -54,8 +69,23 @@ begin
  application.terminate();
 end;
 
+procedure ttester.doadvance(const sender: tobject);
+begin
+ if pb.value >= 0.95 then begin
+  pb.value:= 0;
+ end
+ else begin
+  pb.value:= pb.value + 0.1;
+ end;
+ say('progress advanced');
+end;
+
 procedure ttester.dotimer(const sender: tobject);
 begin
+ if getenvironmentvariable('NOATSPI') <> '' then begin
+  say('AT-SPI not started (NOATSPI)');
+  exit;
+ end;
  if atspienable() then begin
   say('AT-SPI enabled');
  end
@@ -64,16 +94,6 @@ begin
  end;
 end;
 
-var
- fo: tmainform;
- lab: tlabel;
- but: tbutton;
- ed: tstringedit;
- cb1,cb2: tbooleanedit;
- mm: tmainmenu;
- tb: ttabbar;
- sg: tstringgrid;
- tester: ttester;
 begin
  atspidebug:= sdldebug;
  say('1 start');
@@ -82,7 +102,7 @@ begin
  say('1a form created');
  fo.caption:= 'atspitest';
  fo.bounds_cx:= 400;
- fo.bounds_cy:= 380;
+ fo.bounds_cy:= 460;
  lab:= tlabel.create(fo);
  lab.parentwidget:= fo;
  lab.caption:= 'Hello from MSEgui';
@@ -126,21 +146,26 @@ begin
  cb2.bounds_cy:= 24;
  tb:= ttabbar.create(fo);
  tb.parentwidget:= fo;
- tb.optionswidget:= defaultoptionswidget;     //allow focus (default is no focus)
+ tb.optionswidget:= defaultoptionswidget;     //allow focus
  tb.bounds_x:= 10;
  tb.bounds_y:= 220;
  tb.bounds_cx:= 300;
  tb.bounds_cy:= 26;
  tb.tabs.additems(['One','Two','Three','Four']);
  tb.tabs[3].state:= [ts_disabled];
-  sg:= tstringgrid.create(fo);
+ sg:= tstringgrid.create(fo);
  sg.parentwidget:= fo;
  sg.bounds_x:= 10;
  sg.bounds_y:= 255;
  sg.bounds_cx:= 300;
  sg.bounds_cy:= 100;
  sg.datacols.count:= 3;
- sg.rowcount:= 4;
+ sg.rowcount:= 3;
+ sg.fixrows.count:= 1;
+ sg.fixrows[-1].captions.count:= 3;
+ sg.fixrows[-1].captions[0].caption:= 'Name';
+ sg.fixrows[-1].captions[1].caption:= 'City';
+ sg.fixrows[-1].captions[2].caption:= 'Age';
  sg.items[mgc(0,0)]:= 'Anna';
  sg.items[mgc(1,0)]:= 'Madrid';
  sg.items[mgc(2,0)]:= '34';
@@ -150,11 +175,28 @@ begin
  sg.items[mgc(0,2)]:= 'Carla';
  sg.items[mgc(1,2)]:= 'Rome';
  sg.items[mgc(2,2)]:= '29';
- sg.fixrows.count:= 1;
- sg.fixrows[-1].captions.count:= 3;
- sg.fixrows[-1].captions[0].caption:= 'Name';
- sg.fixrows[-1].captions[1].caption:= 'City';
- sg.fixrows[-1].captions[2].caption:= 'Age';
+ sl:= tslider.create(fo);
+ sl.parentwidget:= fo;
+ sl.value:= 0.5;
+ sl.bounds_x:= 10;
+ sl.bounds_y:= 365;
+ sl.bounds_cx:= 200;
+ sl.bounds_cy:= 24;
+ pb:= tprogressbar.create(fo);
+ pb.parentwidget:= fo;
+ pb.value:= 0.3;
+ pb.bounds_x:= 10;
+ pb.bounds_y:= 400;
+ pb.bounds_cx:= 200;
+ pb.bounds_cy:= 24;
+ advbut:= tbutton.create(fo);
+ advbut.parentwidget:= fo;
+ advbut.caption:= 'Advance progress';
+ advbut.bounds_x:= 220;
+ advbut.bounds_y:= 400;
+ advbut.bounds_cx:= 150;
+ advbut.bounds_cy:= 28;
+ advbut.onexecute:= @tester.doadvance;
  say('1c2 creating menu');
  mm:= tmainmenu.create(fo);
  mm.menu.submenu.insert(0,['&File','&Edit'],[],[],[]);
