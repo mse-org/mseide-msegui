@@ -66,6 +66,8 @@ const
  //AtspiRole
  role_entry = 79;
  role_check_box = 7;
+ role_alert = 2;
+ role_dialog = 16;
  role_column_header = 10;
  role_progress_bar = 42;
  role_slider = 51;
@@ -90,6 +92,7 @@ const
 
  //AtspiStateType
  state_active = 1;
+ state_modal = 16;
  state_checked = 4;
  state_checkable = 41;
  state_editable = 7;
@@ -682,6 +685,23 @@ begin
  end;
 end;
 
+function isdialogwidget(const w: twidget;
+                              const fl: assistiveflagsty): boolean;
+begin
+ result:= (asf_toplevel in fl) and not (asf_mainwindow in fl) and
+            ((w.window.modal) or (w.window.transientfor <> nil));
+end;
+
+function widgetdescription(const w: twidget): msestring;
+begin
+ if asf_message in ac(w).getassistiveflags() then begin
+  result:= ac(w).getassistivetext();      //text of a message box
+ end
+ else begin
+  result:= ac(w).getassistivehint();
+ end;
+end;
+
 type
  tbuttoncracker = class(tcustombutton);
  tdatabuttoncracker = class(tcustomdatabutton);
@@ -752,7 +772,17 @@ begin
   exit;
  end;
  if asf_toplevel in fl then begin
-  result:= role_frame;
+  if asf_message in fl then begin
+   result:= role_alert;
+  end
+  else begin
+   if isdialogwidget(w,fl) then begin
+    result:= role_dialog;
+   end
+   else begin
+    result:= role_frame;
+   end;
+  end;
  end
  else begin
   if (asf_button in fl) or (w is tcustombutton) then begin
@@ -798,6 +828,8 @@ begin
   role_check_box: result:= 'check box';
   role_radio_button: result:= 'radio button';
   role_frame: result:= 'frame';
+  role_dialog: result:= 'dialog';
+  role_alert: result:= 'alert';
   role_label: result:= 'label';
   role_menu: result:= 'menu';
   role_panel: result:= 'panel';
@@ -849,6 +881,9 @@ begin
  setstatebit(states,state_opaque);
  if (asf_toplevel in fl) and (w.window = application.activewindow) then begin
   setstatebit(states,state_active);
+ end;
+ if (asf_toplevel in fl) and w.window.modal then begin
+  setstatebit(states,state_modal);
  end;
  if asf_textedit in fl then begin
   setstatebit(states,state_single_line);
@@ -2163,7 +2198,7 @@ begin
    if name1 = 'Description' then begin
     s1:= '';
     if (fwidget <> nil) and (fitemindex < 0) then begin
-     s1:= utf8(ac(fwidget).getassistivehint());
+     s1:= utf8(widgetdescription(fwidget));
     end;
     replyvariantstring(amessage,s1);
    end

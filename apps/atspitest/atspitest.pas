@@ -8,20 +8,22 @@
   Things to try: type in the edit field, move with the arrow keys and with
   Ctrl+arrow, select with Shift+arrow; toggle a check box with the space key;
   F10 for the menus; Tab to the tab bar and the grid (arrow keys); Tab to the
-  slider (arrow keys); press "Advance progress". }
+  slider (Up/Down keys); press "Advance progress" (wait 10 s between presses,
+  Orca limits the progress bar speech); "Message box", "Yes/No" and "Modal form"
+  open dialogs. }
 program atspitest;
 {$ifdef FPC}{$mode objfpc}{$h+}{$endif}
 uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
  msedataedits,msegraphedits,msemenus,mseact,msetabs,msegrids,mseeditglob,
- mseatspi,sysutils;
+ msewidgets,mseglob,mseatspi,sysutils;
 
 var
  sdldebug: boolean = true;
  fo: tmainform;
  lab: tlabel;
- but,advbut: tbutton;
+ but,advbut,msgbut,askbut,formbut: tbutton;
  ed: tstringedit;
  cb1,cb2: tbooleanedit;
  mm: tmainmenu;
@@ -47,6 +49,9 @@ type
    procedure doexec(const sender: tobject);
    procedure doexit(const sender: tobject);
    procedure doadvance(const sender: tobject);
+   procedure domessage(const sender: tobject);
+   procedure doask(const sender: tobject);
+   procedure doform(const sender: tobject);
    procedure start();
  end;
 
@@ -80,6 +85,74 @@ begin
  say('progress advanced');
 end;
 
+procedure ttester.domessage(const sender: tobject);
+begin
+ say('message box opened');
+ showmessage('This is a test message. Press OK to close it.','Test message');
+ say('message box closed');
+end;
+
+procedure ttester.doask(const sender: tobject);
+begin
+ say('yes/no opened');
+ if askyesno('Do you like accessibility?','Question') then begin
+  say('yes/no answered yes');
+ end
+ else begin
+  say('yes/no answered no');
+ end;
+end;
+
+procedure ttester.doform(const sender: tobject);
+var
+ df: tmseform;
+ dl: tlabel;
+ de: tstringedit;
+ dok,dcancel: tbutton;
+begin
+ say('modal form opened');
+ df:= tmseform.create(nil);
+ try
+  df.caption:= 'Test dialog';
+  df.bounds_cx:= 320;
+  df.bounds_cy:= 140;
+  dl:= tlabel.create(df);
+  dl.parentwidget:= df;
+  dl.caption:= 'Your name:';
+  dl.bounds_x:= 10;
+  dl.bounds_y:= 10;
+  dl.bounds_cx:= 120;
+  dl.bounds_cy:= 24;
+  de:= tstringedit.create(df);
+  de.parentwidget:= df;
+  de.value:= 'Anna';
+  de.bounds_x:= 10;
+  de.bounds_y:= 40;
+  de.bounds_cx:= 290;
+  de.bounds_cy:= 24;
+  dok:= tbutton.create(df);
+  dok.parentwidget:= df;
+  dok.caption:= 'OK';
+  dok.modalresult:= mr_ok;
+  dok.bounds_x:= 10;
+  dok.bounds_y:= 90;
+  dok.bounds_cx:= 90;
+  dok.bounds_cy:= 28;
+  dcancel:= tbutton.create(df);
+  dcancel.parentwidget:= df;
+  dcancel.caption:= 'Cancel';
+  dcancel.modalresult:= mr_cancel;
+  dcancel.bounds_x:= 110;
+  dcancel.bounds_y:= 90;
+  dcancel.bounds_cx:= 90;
+  dcancel.bounds_cy:= 28;
+  df.show(true);                //modal
+ finally
+  df.free();
+ end;
+ say('modal form closed');
+end;
+
 procedure ttester.dotimer(const sender: tobject);
 begin
  if getenvironmentvariable('NOATSPI') <> '' then begin
@@ -102,7 +175,7 @@ begin
  say('1a form created');
  fo.caption:= 'atspitest';
  fo.bounds_cx:= 400;
- fo.bounds_cy:= 460;
+ fo.bounds_cy:= 500;
  lab:= tlabel.create(fo);
  lab.parentwidget:= fo;
  lab.caption:= 'Hello from MSEgui';
@@ -197,6 +270,30 @@ begin
  advbut.bounds_cx:= 150;
  advbut.bounds_cy:= 28;
  advbut.onexecute:= @tester.doadvance;
+ msgbut:= tbutton.create(fo);
+ msgbut.parentwidget:= fo;
+ msgbut.caption:= 'Message box';
+ msgbut.bounds_x:= 10;
+ msgbut.bounds_y:= 440;
+ msgbut.bounds_cx:= 110;
+ msgbut.bounds_cy:= 28;
+ msgbut.onexecute:= @tester.domessage;
+ askbut:= tbutton.create(fo);
+ askbut.parentwidget:= fo;
+ askbut.caption:= 'Yes/No';
+ askbut.bounds_x:= 130;
+ askbut.bounds_y:= 440;
+ askbut.bounds_cx:= 110;
+ askbut.bounds_cy:= 28;
+ askbut.onexecute:= @tester.doask;
+ formbut:= tbutton.create(fo);
+ formbut.parentwidget:= fo;
+ formbut.caption:= 'Modal form';
+ formbut.bounds_x:= 250;
+ formbut.bounds_y:= 440;
+ formbut.bounds_cx:= 110;
+ formbut.bounds_cy:= 28;
+ formbut.onexecute:= @tester.doform;
  say('1c2 creating menu');
  mm:= tmainmenu.create(fo);
  mm.menu.submenu.insert(0,['&File','&Edit'],[],[],[]);
