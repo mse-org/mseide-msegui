@@ -13,6 +13,7 @@ program atspitest;
 uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
+msegrids,mseeditglob,
  msedataedits,msegraphedits,msemenus,msetabs,mseact,mseatspi,sysutils;
 
 var
@@ -71,6 +72,7 @@ var
  cb1,cb2: tbooleanedit;
  mm: tmainmenu;
  tb: ttabbar;
+ sg: tstringgrid;
  tester: ttester;
 begin
  atspidebug:= sdldebug;
@@ -80,7 +82,7 @@ begin
  say('1a form created');
  fo.caption:= 'atspitest';
  fo.bounds_cx:= 400;
- fo.bounds_cy:= 300;
+ fo.bounds_cy:= 380;
  lab:= tlabel.create(fo);
  lab.parentwidget:= fo;
  lab.caption:= 'Hello from MSEgui';
@@ -131,6 +133,28 @@ begin
  tb.bounds_cy:= 26;
  tb.tabs.additems(['One','Two','Three','Four']);
  tb.tabs[3].state:= [ts_disabled];
+  sg:= tstringgrid.create(fo);
+ sg.parentwidget:= fo;
+ sg.bounds_x:= 10;
+ sg.bounds_y:= 255;
+ sg.bounds_cx:= 300;
+ sg.bounds_cy:= 100;
+ sg.datacols.count:= 3;
+ sg.rowcount:= 4;
+ sg.items[mgc(0,0)]:= 'Anna';
+ sg.items[mgc(1,0)]:= 'Madrid';
+ sg.items[mgc(2,0)]:= '34';
+ sg.items[mgc(0,1)]:= 'Bob';
+ sg.items[mgc(1,1)]:= 'Paris';
+ sg.items[mgc(2,1)]:= '41';
+ sg.items[mgc(0,2)]:= 'Carla';
+ sg.items[mgc(1,2)]:= 'Rome';
+ sg.items[mgc(2,2)]:= '29';
+ sg.fixrows.count:= 1;
+ sg.fixrows[-1].captions.count:= 3;
+ sg.fixrows[-1].captions[0].caption:= 'Name';
+ sg.fixrows[-1].captions[1].caption:= 'City';
+ sg.fixrows[-1].captions[2].caption:= 'Age';
  say('1c2 creating menu');
  mm:= tmainmenu.create(fo);
  mm.menu.submenu.insert(0,['&File','&Edit'],[],[],[]);

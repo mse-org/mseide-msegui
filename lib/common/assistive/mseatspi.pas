@@ -43,7 +43,7 @@ uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
  msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetabs,
- msetimer;
+ mseeditglob,msegridsglob,msetimer;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -53,6 +53,9 @@ const
  ifaccessible = 'org.a11y.atspi.Accessible';
  ifcomponent = 'org.a11y.atspi.Component';
  ifaction = 'org.a11y.atspi.Action';
+ iftable = 'org.a11y.atspi.Table';
+ iftablecell = 'org.a11y.atspi.TableCell';
+ gridheadermark = -2;      //itemcol of the column header objects
  iftext = 'org.a11y.atspi.Text';
  ifapplication = 'org.a11y.atspi.Application';
  ifprops = 'org.freedesktop.DBus.Properties';
@@ -62,6 +65,7 @@ const
  //AtspiRole
  role_entry = 79;
  role_check_box = 7;
+ role_column_header = 10;
  role_filler = 20;
  role_frame = 23;
  role_label = 29;
@@ -72,6 +76,7 @@ const
  role_push_button = 43;
  role_radio_button = 44;
  role_table = 55;
+ role_table_cell = 56;
  role_application = 75;
  role_check_menu_item = 8;
  role_menu_bar = 34;
@@ -125,6 +130,9 @@ type
    fhasaction: boolean;
    fitemindex: int32;       //>= 0: menu item of the menu widget fwidget
    fchecked: boolean;       //last reported checked state of a menu item
+   fitemcol: int32;         //column of a grid cell
+   fhastable: boolean;
+   fhastablecell: boolean;
    function defunct(): boolean;
    function getobjectpath(): string;
    function checkalive(const amessage: pdbusmessage): boolean;
@@ -137,11 +145,41 @@ type
    function objparentrect(): rectty;
    function actionenabled(): boolean;
    procedure runaction();
+   procedure h_tableaccessibleat(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tableindexat(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablerowatindex(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablecolatindex(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablecoldescription(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tableemptystring(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tableone(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablenull(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablecolheader(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_cellcolheaders(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_cellnoheaders(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_cellspan(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tableemptyarray(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_tablefalse(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
    function accname(): string;
    function acctext(): msestring;
    procedure replyref(const amessage: pdbusmessage; const aobj: tatspiobject);
    procedure replyvariantstring(const amessage: pdbusmessage;
                                                        const avalue: string);
+   procedure replyvariantposition(const amessage: pdbusmessage;
+                                   const arow,acol: int32);
    procedure replyvariantint(const amessage: pdbusmessage;
                                                        const avalue: int32);
    procedure replyvariantref(const amessage: pdbusmessage;
@@ -202,10 +240,12 @@ type
    function getpath(): string; override;
   public
    constructor create(const aservice: tdbusservice; const awidget: twidget;
-                      const aid: int32; const aitemindex: int32 = -1);
+                      const aid: int32; const aitemindex: int32 = -1;
+                                            const aitemcol: int32 = -1);
    destructor destroy(); override;
    property widget: twidget read fwidget;
    property itemindex: int32 read fitemindex;
+   property itemcol: int32 read fitemcol;
    property objectpath: string read getobjectpath;
  end;
 
@@ -219,6 +259,7 @@ type
    fnextid: int32;
    flastmenuitem: tatspiobject;
    flasttab: tatspiobject;
+   flastcell: tatspiobject;
    fdesktopname: string;
    fdesktoppath: string;
    flasterror: string;
@@ -232,8 +273,8 @@ type
    function start(): boolean;
    procedure stop();
    function objectforwidget(const awidget: twidget): tatspiobject;
-   function objectforitem(const awidget: twidget;
-                                       const aindex: int32): tatspiobject;
+   function objectforitem(const awidget: twidget; const aindex: int32;
+                                  const acol: int32 = -1): tatspiobject;
    procedure widgetdestroyed(const aobj: tatspiobject);
    procedure emitevent(const aobj: tatspiobject; const ainterface: string;
                 const amember: string; const adetail: string;
@@ -727,6 +768,8 @@ begin
   role_panel: result:= 'panel';
   role_push_button: result:= 'push button';
   role_table: result:= 'table';
+  role_column_header: result:= 'column header';
+  role_table_cell: result:= 'table cell';
   role_page_tab: result:= 'page tab';
   role_page_tab_list: result:= 'page tab list';
   role_menu_bar: result:= 'menu bar';
@@ -828,10 +871,147 @@ begin
  end;
 end;
 
-function virtualitemvalid(const w: twidget; const aindex: int32): boolean;
-         //menu item or tab exists
+function isgridwidget(const w: twidget): boolean;
+         //string grid, draw grid: the cells are virtual objects,
+         //the cells of widget grids are the widgets
 begin
- result:= (menuitemof(w,aindex) <> nil) or (tabof(w,aindex) <> nil);
+ result:= (w is tcustomgrid) and
+                          not (asf_widgetgrid in ac(w).getassistiveflags());
+end;
+
+function gridrowcount(const w: twidget): int32;
+begin
+ result:= 0;
+ if isgridwidget(w) then begin
+  result:= tcustomgrid(w).rowcount;
+ end;
+end;
+
+function gridcolcount(const w: twidget): int32;
+begin
+ result:= 0;
+ if isgridwidget(w) then begin
+  result:= tcustomgrid(w).datacols.count;
+ end;
+end;
+
+function gridcellvalid(const w: twidget; const arow,acol: int32): boolean;
+begin
+ result:= isgridwidget(w) and (arow >= 0) and (acol >= 0) and
+          (arow < tcustomgrid(w).rowcount) and
+                                  (acol < tcustomgrid(w).datacols.count);
+end;
+
+function gridcelltext(const w: twidget; const arow,acol: int32): msestring;
+var
+ gi: iassistiveclientgrid;
+ fl: assistiveflagsty;
+begin
+ result:= '';
+ if gridcellvalid(w,arow,acol) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivecelltext(mgc(acol,arow),fl);
+ end;
+end;
+
+function gridcolcaption(const w: twidget; const acol: int32): msestring;
+var
+ gi: iassistiveclientgrid;
+begin
+ result:= '';
+ if isgridwidget(w) and (acol >= 0) and (acol < tcustomgrid(w).datacols.count) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivecellcaption(mgc(acol,-1));
+ end;
+end;
+
+function gridfocusedcell(const w: twidget): gridcoordty;
+var
+ gi: iassistiveclientgrid;
+begin
+ result:= mgc(-1,-1);
+ if isgridwidget(w) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivefocusedcell();
+ end;
+end;
+
+function gridcellrect(const w: twidget; const arow,acol: int32): rectty;
+begin
+ result:= nullrect;
+ if gridcellvalid(w,arow,acol) then begin
+  result:= tcustomgrid(w).cellrect(mgc(acol,arow));
+  addpoint1(result.pos,w.clientpos);              //widget relative
+ end;
+end;
+
+procedure gridcellstates(const w: twidget; const arow,acol: int32;
+                                           var states: array of card32);
+var
+ c1: gridcoordty;
+begin
+ states[0]:= 0;
+ states[1]:= 0;
+ if not gridcellvalid(w,arow,acol) then begin
+  exit;
+ end;
+ setstatebit(states,state_enabled);
+ setstatebit(states,state_sensitive);
+ setstatebit(states,state_selectable);
+ setstatebit(states,state_focusable);
+ setstatebit(states,state_opaque);
+ if w.showing and tcustomgrid(w).cellvisible(mgc(acol,arow)) then begin
+  setstatebit(states,state_showing);
+  setstatebit(states,state_visible);
+ end;
+ c1:= gridfocusedcell(w);
+ if (c1.row = arow) and (c1.col = acol) then begin
+  setstatebit(states,state_selected);
+  if w.focused then begin
+   setstatebit(states,state_focused);
+  end;
+ end;
+end;
+
+function gridheadervalid(const w: twidget; const acol: int32): boolean;
+begin
+ result:= isgridwidget(w) and (acol >= 0) and
+          (acol < tcustomgrid(w).datacols.count) and
+          (tcustomgrid(w).fixrows.count > 0);
+end;
+
+function gridheaderrect(const w: twidget; const acol: int32): rectty;
+begin
+ result:= nullrect;
+ if gridheadervalid(w,acol) then begin
+  result:= tcustomgrid(w).cellrect(mgc(acol,-1));
+  addpoint1(result.pos,w.clientpos);              //widget relative
+ end;
+end;
+
+procedure gridheaderstates(const w: twidget; const acol: int32;
+                                           var states: array of card32);
+begin
+ states[0]:= 0;
+ states[1]:= 0;
+ if gridheadervalid(w,acol) then begin
+  setstatebit(states,state_enabled);
+  setstatebit(states,state_sensitive);
+  setstatebit(states,state_opaque);
+  if w.showing then begin
+   setstatebit(states,state_showing);
+   setstatebit(states,state_visible);
+  end;
+ end;
+end;
+
+function virtualitemvalid(const w: twidget; const aindex: int32;
+                                          const acol: int32 = -1): boolean;
+         //menu item, tab or grid cell exists
+begin
+ result:= (menuitemof(w,aindex) <> nil) or (tabof(w,aindex) <> nil) or
+                          gridcellvalid(w,aindex,acol) or
+                          ((acol = gridheadermark) and gridheadervalid(w,aindex));
 end;
 
 procedure tabstates(const w: twidget; const aindex: int32;
@@ -927,21 +1107,24 @@ end;
 
 constructor tatspiobject.create(const aservice: tdbusservice;
                  const awidget: twidget; const aid: int32;
-                                                 const aitemindex: int32 = -1);
+                 const aitemindex: int32 = -1; const aitemcol: int32 = -1);
 begin
  fwidget:= awidget;
  fid:= aid;
  fitemindex:= aitemindex;
+ fitemcol:= aitemcol;
  fisroot:= awidget = nil;
  if fwidget <> nil then begin
   if fitemindex >= 0 then begin
    fhastext:= false;
-   fhasaction:= true;
+   fhasaction:= not isgridwidget(fwidget);      //grid cells have no action
+   fhastablecell:= isgridwidget(fwidget) and (fitemcol >= 0);
    fchecked:= menuitemchecked(fwidget,fitemindex);   //false for tabs
   end
   else begin
    fhastext:= asf_textedit in ac(fwidget).getassistiveflags();
    fhasaction:= widgethasaction(fwidget);
+   fhastable:= isgridwidget(fwidget);
   end;
   fiscomponent:= true;
   fwatcher:= twidgetwatcher.create(nil);
@@ -969,7 +1152,8 @@ begin
  //descendants have freed their data (for example the tabs of a tab bar)
  result:= not fisroot and ((fwidget = nil) or
           (ws_destroying in fwidget.widgetstate) or
-          ((fitemindex >= 0) and not virtualitemvalid(fwidget,fitemindex)));
+          ((fitemindex >= 0) and
+               not virtualitemvalid(fwidget,fitemindex,fitemcol)));
 end;
 
 function tatspiobject.getobjectpath(): string;
@@ -1040,7 +1224,12 @@ begin
      result:= tabcount(fwidget);
     end
     else begin
-     result:= fwidget.widgetcount;
+     if isgridwidget(fwidget) then begin
+      result:= gridrowcount(fwidget)*gridcolcount(fwidget);
+     end
+     else begin
+      result:= fwidget.widgetcount;
+     end;
     end;
    end;
   end;
@@ -1081,8 +1270,17 @@ begin
       end;
      end
      else begin
-      if aindex < fwidget.widgetcount then begin
-       result:= server.objectforwidget(fwidget.widgets[aindex]);
+      if isgridwidget(fwidget) then begin
+       if (gridcolcount(fwidget) > 0) and
+                       (aindex < gridrowcount(fwidget)*gridcolcount(fwidget)) then begin
+        result:= server.objectforitem(fwidget,aindex div gridcolcount(fwidget),
+                                         aindex mod gridcolcount(fwidget));
+       end;
+      end
+      else begin
+       if aindex < fwidget.widgetcount then begin
+        result:= server.objectforwidget(fwidget.widgets[aindex]);
+       end;
       end;
      end;
     end;
@@ -1099,6 +1297,14 @@ begin
  result:= -1;
  if fitemindex >= 0 then begin
   result:= fitemindex;
+  if isgridwidget(fwidget) then begin
+   if fitemcol = gridheadermark then begin
+    result:= gridrowcount(fwidget)*gridcolcount(fwidget) + fitemindex;
+   end
+   else begin
+    result:= fitemindex*gridcolcount(fwidget) + fitemcol;
+   end;
+  end;
   exit;
  end;
  if (fwidget <> nil) then begin
@@ -1136,7 +1342,15 @@ begin
  end
  else begin
   if fitemindex >= 0 then begin
-   if fwidget is tcustomtabbar then begin
+   if isgridwidget(fwidget) then begin
+    if fitemcol = gridheadermark then begin
+     result:= role_column_header;
+    end
+    else begin
+     result:= role_table_cell;
+    end;
+   end
+   else if fwidget is tcustomtabbar then begin
     result:= role_page_tab;
    end
    else begin
@@ -1158,7 +1372,17 @@ end;
 function tatspiobject.objscreenrect(): rectty;
 begin
  if fitemindex >= 0 then begin
-  if fwidget is tcustomtabbar then begin
+  if isgridwidget(fwidget) then begin
+   if fitemcol = gridheadermark then begin
+    result:= translatewidgetrect(
+                gridheaderrect(fwidget,fitemindex),fwidget,nil);
+   end
+   else begin
+    result:= translatewidgetrect(
+                gridcellrect(fwidget,fitemindex,fitemcol),fwidget,nil);
+   end;
+  end
+  else if fwidget is tcustomtabbar then begin
    result:= translatewidgetrect(
                 tcustomtabbar(fwidget).assistivetabrect(fitemindex),fwidget,nil);
   end
@@ -1174,7 +1398,15 @@ end;
 function tatspiobject.objparentrect(): rectty;
 begin
  if fitemindex >= 0 then begin
-  if fwidget is tcustomtabbar then begin
+  if isgridwidget(fwidget) then begin
+   if fitemcol = gridheadermark then begin
+    result:= gridheaderrect(fwidget,fitemindex);
+   end
+   else begin
+    result:= gridcellrect(fwidget,fitemindex,fitemcol);
+   end;
+  end
+  else if fwidget is tcustomtabbar then begin
    result:= tcustomtabbar(fwidget).assistivetabrect(fitemindex);
   end
   else begin
@@ -1248,7 +1480,15 @@ begin
   s1:= '';
   if fwidget <> nil then begin
    if fitemindex >= 0 then begin
-    if fwidget is tcustomtabbar then begin
+    if isgridwidget(fwidget) then begin
+     if fitemcol = gridheadermark then begin
+      s1:= gridcolcaption(fwidget,fitemindex);
+     end
+     else begin
+      s1:= gridcelltext(fwidget,fitemindex,fitemcol);
+     end;
+    end
+    else if fwidget is tcustomtabbar then begin
      s1:= tabcaption(tabof(fwidget,fitemindex));
     end
     else begin
@@ -1333,6 +1573,308 @@ begin
   sender.registermethodhandler(ifaction,'DoAction',[dbt_int32],
                                                     @h_doaction,nil);
  end;
+ if fhastable then begin
+  sender.registermethodhandler(iftable,'GetAccessibleAt',
+                  [dbt_int32,dbt_int32],@h_tableaccessibleat,nil);
+  sender.registermethodhandler(iftable,'GetIndexAt',
+                  [dbt_int32,dbt_int32],@h_tableindexat,nil);
+  sender.registermethodhandler(iftable,'GetRowAtIndex',[dbt_int32],
+                                                    @h_tablerowatindex,nil);
+  sender.registermethodhandler(iftable,'GetColumnAtIndex',[dbt_int32],
+                                                    @h_tablecolatindex,nil);
+  sender.registermethodhandler(iftable,'GetColumnDescription',[dbt_int32],
+                                                    @h_tablecoldescription,nil);
+  sender.registermethodhandler(iftable,'GetRowDescription',[dbt_int32],
+                                                    @h_tableemptystring,nil);
+  sender.registermethodhandler(iftable,'GetRowExtentAt',
+                  [dbt_int32,dbt_int32],@h_tableone,nil);
+  sender.registermethodhandler(iftable,'GetColumnExtentAt',
+                  [dbt_int32,dbt_int32],@h_tableone,nil);
+  sender.registermethodhandler(iftable,'GetRowHeader',[dbt_int32],
+                                                    @h_tablenull,nil);
+  sender.registermethodhandler(iftable,'GetColumnHeader',[dbt_int32],
+                                                    @h_tablecolheader,nil);
+  sender.registermethodhandler(iftable,'GetSelectedRows',[],
+                                                    @h_tableemptyarray,nil);
+  sender.registermethodhandler(iftable,'GetSelectedColumns',[],
+                                                    @h_tableemptyarray,nil);
+  sender.registermethodhandler(iftable,'IsRowSelected',[dbt_int32],
+                                                    @h_tablefalse,nil);
+  sender.registermethodhandler(iftable,'IsColumnSelected',[dbt_int32],
+                                                    @h_tablefalse,nil);
+  sender.registermethodhandler(iftable,'IsSelected',
+                  [dbt_int32,dbt_int32],@h_tablefalse,nil);
+ end;
+ if fhastablecell then begin
+  sender.registermethodhandler(iftablecell,'GetColumnHeaderCells',[],
+                                                    @h_cellcolheaders,nil);
+  sender.registermethodhandler(iftablecell,'GetRowHeaderCells',[],
+                                                    @h_cellnoheaders,nil);
+  sender.registermethodhandler(iftablecell,'GetRowColumnSpan',[],
+                                                    @h_cellspan,nil);
+ end;
+end;
+
+procedure tatspiobject.h_tablecolheader(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ i1: int32;
+begin
+ dbg('tablecolheader of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,i1) and gridheadervalid(fwidget,i1) then begin
+  replyref(amessage,server.objectforitem(fwidget,i1,gridheadermark));
+ end
+ else begin
+  replyref(amessage,nil);
+ end;
+end;
+
+procedure tatspiobject.h_cellcolheaders(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+ o1: tatspiobject;
+begin
+ dbg('cellcolheaders of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('(so)'),@sub);
+  if gridheadervalid(fwidget,fitemcol) then begin
+   o1:= server.objectforitem(fwidget,fitemcol,gridheadermark);
+   if o1 <> nil then begin
+    appendref(sub,fservice.dbusid,o1.objectpath);
+   end;
+  end;
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_cellnoheaders(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('(so)'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_cellspan(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ dbg('cellspan of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,true);
+  appendint(r.iter,fitemindex);            //row
+  appendint(r.iter,fitemcol);              //column
+  appendint(r.iter,1);                     //row span
+  appendint(r.iter,1);                     //column span
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tableaccessibleat(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r1,c1: int32;
+begin
+ dbg('tableaccessibleat of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,r1) and argint(amessage,1,c1) then begin
+  if gridcellvalid(fwidget,r1,c1) then begin
+   replyref(amessage,server.objectforitem(fwidget,r1,c1));
+  end
+  else begin
+   replyref(amessage,nil);
+  end;
+ end
+ else begin
+  fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.InvalidArgs',
+                                                              'Bad index');
+ end;
+end;
+
+procedure tatspiobject.h_tableindexat(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r1,c1: int32;
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,r1) and argint(amessage,1,c1) then begin
+  if newreply(amessage,r) then begin
+   if gridcellvalid(fwidget,r1,c1) then begin
+    appendint(r.iter,r1*gridcolcount(fwidget)+c1);
+   end
+   else begin
+    appendint(r.iter,-1);
+   end;
+   sendreply(fservice,r);
+  end;
+ end
+ else begin
+  fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.InvalidArgs',
+                                                              'Bad index');
+ end;
+end;
+
+procedure tatspiobject.h_tablerowatindex(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ i1: int32;
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,i1) and newreply(amessage,r) then begin
+  if (i1 >= 0) and (gridcolcount(fwidget) > 0) then begin
+   appendint(r.iter,i1 div gridcolcount(fwidget));
+  end
+  else begin
+   appendint(r.iter,-1);
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tablecolatindex(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ i1: int32;
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,i1) and newreply(amessage,r) then begin
+  if (i1 >= 0) and (gridcolcount(fwidget) > 0) then begin
+   appendint(r.iter,i1 mod gridcolcount(fwidget));
+  end
+  else begin
+   appendint(r.iter,-1);
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tablecoldescription(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ i1: int32;
+ r: treply;
+begin
+ dbg('tablecoldescription of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if argint(amessage,0,i1) and newreply(amessage,r) then begin
+  appendstring(r.iter,utf8(gridcolcaption(fwidget,i1)));
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tableemptystring(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendstring(r.iter,'');
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tableone(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendint(r.iter,1);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tablenull(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ replyref(amessage,nil);
+end;
+
+procedure tatspiobject.h_tableemptyarray(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('i'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_tablefalse(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,false);
+  sendreply(fservice,r);
+ end;
 end;
 
 procedure tatspiobject.replyref(const amessage: pdbusmessage;
@@ -1360,6 +1902,23 @@ begin
  if newreply(amessage,r) then begin
   dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('s'),@sub);
   appendstring(sub,avalue);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.replyvariantposition(const amessage: pdbusmessage;
+                                   const arow,acol: int32);
+var
+ r: treply;
+ sub,sub1: dbusmessageiter;
+begin
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_VARIANT,pcchar('(ii)'),@sub);
+  dbus_message_iter_open_container(@sub,DBUS_TYPE_STRUCT,nil,@sub1);
+  appendint(sub1,arow);
+  appendint(sub1,acol);
+  dbus_message_iter_close_container(@sub,@sub1);
   dbus_message_iter_close_container(@r.iter,@sub);
   sendreply(fservice,r);
  end;
@@ -1501,8 +2060,55 @@ begin
      end;
     end
     else begin
-     fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownInterface',
+     if (iface = iftablecell) and fhastablecell then begin
+      if (name1 = 'ColumnSpan') or (name1 = 'RowSpan') then begin
+       replyvariantint(amessage,1);
+      end
+      else begin
+       if name1 = 'Table' then begin
+        replyvariantref(amessage,server.objectforwidget(fwidget));
+       end
+       else begin
+        if name1 = 'Position' then begin
+         replyvariantposition(amessage,fitemindex,fitemcol);
+        end
+        else begin
+         fservice.dbuserror(amessage,
+                  'org.freedesktop.DBus.Error.UnknownProperty',
+                                                       'Unknown '+name1);
+        end;
+       end;
+      end;
+     end
+     else if (iface = iftable) and fhastable then begin
+      if name1 = 'NRows' then begin
+       replyvariantint(amessage,gridrowcount(fwidget));
+      end
+      else begin
+       if name1 = 'NColumns' then begin
+        replyvariantint(amessage,gridcolcount(fwidget));
+       end
+       else begin
+        if (name1 = 'NSelectedRows') or (name1 = 'NSelectedColumns') then begin
+         replyvariantint(amessage,0);
+        end
+        else begin
+         if (name1 = 'Caption') or (name1 = 'Summary') then begin
+          replyvariantref(amessage,nil);
+         end
+         else begin
+          fservice.dbuserror(amessage,
+                  'org.freedesktop.DBus.Error.UnknownProperty',
+                                                       'Unknown '+name1);
+         end;
+        end;
+       end;
+      end;
+     end
+     else begin
+      fservice.dbuserror(amessage,'org.freedesktop.DBus.Error.UnknownInterface',
                                                        'Unknown '+iface);
+     end;
     end;
    end;
   end;
@@ -1528,7 +2134,7 @@ procedure tatspiobject.h_getchildren(const amessage: pdbusmessage;
 var
  r: treply;
  sub: dbusmessageiter;
- i1: int32;
+ i1,c1: int32;
  o1: tatspiobject;
 begin
  dbg('getchildren of '+objectpath);
@@ -1538,7 +2144,11 @@ begin
  end;
  if newreply(amessage,r) then begin
   dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('(so)'),@sub);
-  for i1:= 0 to childcount()-1 do begin
+  c1:= childcount();
+  if fhastable and (c1 > 500) then begin
+   c1:= 500;                    //cells are created on demand
+  end;
+  for i1:= 0 to c1-1 do begin
    o1:= childobject(i1);
    if o1 <> nil then begin
     appendref(sub,fservice.dbusid,o1.objectpath);
@@ -1636,7 +2246,15 @@ begin
  end
  else begin
   if fitemindex >= 0 then begin
-   if fwidget is tcustomtabbar then begin
+   if isgridwidget(fwidget) then begin
+    if fitemcol = gridheadermark then begin
+     gridheaderstates(fwidget,fitemindex,states);
+    end
+    else begin
+     gridcellstates(fwidget,fitemindex,fitemcol,states);
+    end;
+   end
+   else if fwidget is tcustomtabbar then begin
     tabstates(fwidget,fitemindex,states);
    end
    else begin
@@ -1703,6 +2321,12 @@ begin
   end;
   if fhasaction then begin
    appendstring(sub,ifaction);
+  end;
+  if fhastable then begin
+   appendstring(sub,iftable);
+  end;
+  if fhastablecell then begin
+   appendstring(sub,iftablecell);
   end;
   dbus_message_iter_close_container(@r.iter,@sub);
   sendreply(fservice,r);
@@ -1782,7 +2406,12 @@ begin
  end;
  if newreply(amessage,r) then begin
   if fitemindex >= 0 then begin
-   if fwidget is tcustomtabbar then begin
+   if isgridwidget(fwidget) then begin
+    if fitemcol >= 0 then begin
+     tcustomgrid(fwidget).focuscell(mgc(fitemcol,fitemindex));
+    end;
+   end
+   else if fwidget is tcustomtabbar then begin
     runaction();
    end
    else begin
@@ -2158,6 +2787,7 @@ begin
  fobjects:= nil;
  flastmenuitem:= nil;
  flasttab:= nil;
+ flastcell:= nil;
  froot:= nil;
  fa11y.free();
  fa11y:= nil;
@@ -2188,7 +2818,7 @@ begin
 end;
 
 function tatspiserver.objectforitem(const awidget: twidget;
-                                       const aindex: int32): tatspiobject;
+                    const aindex: int32; const acol: int32 = -1): tatspiobject;
 var
  i1: int32;
 begin
@@ -2196,14 +2826,15 @@ begin
  if (awidget <> nil) and (aindex >= 0) then begin
   for i1:= 0 to high(fobjects) do begin
    if (fobjects[i1].widget = awidget) and
-                                    (fobjects[i1].itemindex = aindex) then begin
+                                    (fobjects[i1].itemindex = aindex) and
+                                    (fobjects[i1].itemcol = acol) then begin
     result:= fobjects[i1];
     exit;
    end;
   end;
   if fa11y <> nil then begin
    pruneitems();
-   result:= tatspiobject.create(fa11y,awidget,fnextid,aindex);
+   result:= tatspiobject.create(fa11y,awidget,fnextid,aindex,acol);
    inc(fnextid);
    setlength(fobjects,length(fobjects)+1);
    fobjects[high(fobjects)]:= result;
@@ -2231,6 +2862,9 @@ begin
     end;
     if fobjects[i1] = flasttab then begin
      flasttab:= nil;
+    end;
+    if fobjects[i1] = flastcell then begin
+     flastcell:= nil;
     end;
     fobjects[i1].free();
    end
@@ -2432,6 +3066,7 @@ procedure tatspiserver.dofocuschanged(const sender: iassistiveclient;
 var
  o1: tatspiobject;
  w1: twidget;
+ c1: gridcoordty;
 begin
  dbg('dofocuschanged');
  checkmenuchecked();
@@ -2441,6 +3076,10 @@ begin
   if (flasttab <> nil) and not flasttab.defunct() and
          (flasttab.widget = twidget(oldwidget.getassistivewidget())) then begin
    emitevent(flasttab,ifeventobject,'StateChanged','focused',0,0);
+  end;
+  if (flastcell <> nil) and not flastcell.defunct() and
+         (flastcell.widget = twidget(oldwidget.getassistivewidget())) then begin
+   emitevent(flastcell,ifeventobject,'StateChanged','focused',0,0);
   end;
  end;
  if (newwidget <> nil) and (newwidget.getassistivewidget() <> nil) then begin
@@ -2452,6 +3091,16 @@ begin
    if (o1 <> nil) and not o1.defunct() then begin
     flasttab:= o1;
     emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+   end;
+  end;
+  if isgridwidget(w1) then begin
+   c1:= gridfocusedcell(w1);
+   if gridcellvalid(w1,c1.row,c1.col) then begin
+    o1:= objectforitem(w1,c1.row,c1.col);
+    if (o1 <> nil) and not o1.defunct() then begin
+     flastcell:= o1;
+     emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+    end;
    end;
   end;
  end;
@@ -2506,7 +3155,31 @@ end;
 
 procedure tatspiserver.docellevent(const sender: iassistiveclientgrid;
                                       const info: celleventinfoty);
+var
+ w: twidget;
+ o1: tatspiobject;
 begin
+ if (fa11y <> nil) and (sender <> nil) and
+           (info.eventkind = cek_focusedcellchanged) and
+                                (sender.getassistivewidget() <> nil) then begin
+  w:= twidget(sender.getassistivewidget());
+  if gridcellvalid(w,info.newcell.row,info.newcell.col) then begin
+   dbg('docellevent cell '+inttostr(info.newcell.col)+','+
+                                               inttostr(info.newcell.row));
+   o1:= objectforitem(w,info.newcell.row,info.newcell.col);
+   if (o1 <> nil) and not o1.defunct() and (o1 <> flastcell) then begin
+    if (flastcell <> nil) and not flastcell.defunct() then begin
+     emitevent(flastcell,ifeventobject,'StateChanged','selected',0,0);
+     emitevent(flastcell,ifeventobject,'StateChanged','focused',0,0);
+    end;
+    flastcell:= o1;
+    emitevent(o1,ifeventobject,'StateChanged','selected',1,0);
+    if w.focused then begin
+     emitevent(o1,ifeventobject,'StateChanged','focused',1,0);
+    end;
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.docellevent(sender,info);
  end;

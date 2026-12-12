@@ -2460,7 +2460,7 @@ end;
 destructor tcustomtabbar.destroy;
 begin
  killrepeater();
- flayoutinfo.tabs.free();
+ freeandnil(flayoutinfo.tabs);          //nil, so that callbacks see "no tabs"
  inherited;
 end;
 
@@ -2942,8 +2942,11 @@ end;
 
 function tcustomtabbar.assistivetabrect(const aindex: int32): rectty;
 begin
- checklayout;
  result:= nullrect;
+ if flayoutinfo.tabs = nil then begin
+  exit;
+ end;
+ checklayout;
  with flayoutinfo do begin
   if (aindex >= 0) and (aindex <= high(cells)) then begin
    result:= cells[aindex].ca.dim;
