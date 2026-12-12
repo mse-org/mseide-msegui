@@ -133,6 +133,9 @@ type
    frow: integer;
    fbackup: msestring;
    function caretonreadonly(): boolean;
+   function wordindex(const adown: boolean): int32;
+   function wordkey(var kinfo: keyeventinfoty;
+                                      const aopt: optionseditty): boolean;
    function initactioninfo(aaction: editactionty): editnotificationinfoty;
    function updateindex(const avalue: int32): int32;
    procedure checkindexvalues;
@@ -385,6 +388,7 @@ uses
  msekeyboard,sysutils,msesysutils,msebits,msewidgets,classes,
  msestockobjects,
  mseassistiveserver;
+
 {$ifndef mse_allwarnings}
  {$if fpc_fullversion >= 030100}
   {$warn 5089 off}
@@ -1268,6 +1272,61 @@ begin
 // end;
 end;
 
+function tinplaceedit.wordindex(const adown: boolean): int32;
+                    //adown = true: towards the end of the text
+ function isword(const ch: msechar): boolean;
+ begin
+  result:= (ch = '_') or (ch >= '0') and (ch <= '9') or
+           (ch >= 'A') and (ch <= 'Z') or (ch >= 'a') and (ch <= 'z') or
+           (card32(ch) > 127);
+ end;
+
+var
+ s1: msestring;
+ i1: int32;
+begin
+ s1:= finfo.text.text;
+ i1:= fcurindex;
+ if adown then begin
+  while (i1 < length(s1)) and isword(s1[i1+1]) do begin   //skip word
+   inc(i1);
+  end;
+  while (i1 < length(s1)) and not isword(s1[i1+1]) do begin
+   inc(i1);                                    //skip separators
+  end;
+ end
+ else begin
+  while (i1 > 0) and not isword(s1[i1]) do begin          //skip separators
+   dec(i1);
+  end;
+  while (i1 > 0) and isword(s1[i1]) do begin               //skip word
+   dec(i1);
+  end;
+ end;
+ result:= i1;
+end;
+
+function tinplaceedit.wordkey(var kinfo: keyeventinfoty;
+                                      const aopt: optionseditty): boolean;
+                    //true if handled
+var
+ st1: shiftstatesty;
+begin
+ result:= false;
+ with kinfo do begin
+  st1:= shiftstate * keyshiftstatesmask;
+  if ((key = key_left) or (key = key_right)) and
+        ((st1 = [ss_ctrl]) or (st1 = [ss_ctrl,ss_shift])) and
+        not (oe1_multiline in foptionsedit1) and
+        (not (oe_readonly in aopt) or caretonreadonly()) then begin
+   include(eventstate,es_processed);
+   moveindex1(wordindex(key = key_right),ss_shift in st1);
+   result:= true;
+  end;
+ end;
+end;
+
+
 procedure tinplaceedit.dokeydown(var kinfo: keyeventinfoty);
 var
  nochars: boolean;
@@ -1288,6 +1347,9 @@ begin
    exit;
   end;
   opt1:= iedit(fintf).getoptionsedit;
+  if wordkey(kinfo,opt1) then begin
+   exit;
+  end;
   locating1:= opt1 * [oe_locate,oe_readonly] = [oe_locate,oe_readonly];
   include(eventstate,es_processed);
   actioninfo:= initactioninfo(ea_exit);

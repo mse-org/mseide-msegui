@@ -43,7 +43,7 @@ uses
  classes,mclasses,sysutils,msectypes,msedbus,msedbusinterface,mseassistiveserver,
  mseassistiveclient,msegui,mseguiglob,mseglob,msegraphutils,mseact,mseshapes,
  msemenus,msemenuwidgets,msegrids,msesimplewidgets,msegraphedits,msetabs,
- mseeditglob,msegridsglob,msetimer;
+ mseeditglob,msegridsglob,msetimer,mseedit,mseinplaceedit;
 
 const
  atspiregistry = 'org.a11y.atspi.Registry';
@@ -133,6 +133,7 @@ type
    fitemcol: int32;         //column of a grid cell
    fhastable: boolean;
    fhastablecell: boolean;
+   fsel1,fsel2: int32;      //last reported text selection, -1: none
    function defunct(): boolean;
    function getobjectpath(): string;
    function checkalive(const amessage: pdbusmessage): boolean;
@@ -224,8 +225,26 @@ type
                                 const adata: pointer; var ahandled: boolean);
    procedure h_getnselections(const amessage: pdbusmessage;
                                 const adata: pointer; var ahandled: boolean);
-   procedure h_gettextatoffset(const amessage: pdbusmessage;
-                                const adata: pointer; var ahandled: boolean);
+   function selrange(out i1,i2: int32): boolean;
+   procedure checkselection();
+   procedure h_textrange(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_getcharacteratoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_getselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_setselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_addselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_removeselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_setcaretoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_textattributes(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+   procedure h_defaultattributes(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
    //Action
    procedure h_getactionname(const amessage: pdbusmessage;
                                 const adata: pointer; var ahandled: boolean);
@@ -973,6 +992,60 @@ begin
  end;
 end;
 
+function texteditor(const w: twidget): tinplaceedit;
+begin
+ result:= nil;
+ if (w <> nil) and (w is tcustomedit) then begin
+  result:= tcustomedit(w).editor;
+ end;
+end;
+
+procedure textrange(const s: msestring; const aoff,akind: int32;
+                                                      out i1,i2: int32);
+           //akind: 0 = character, 1 = word, other = whole text
+ function isword(const ch: msechar): boolean;
+ begin
+  result:= (ch <> ' ') and (ch <> #9);
+ end;
+
+var
+ off: int32;
+begin
+ off:= aoff;
+ if off < 0 then begin
+  off:= 0;
+ end;
+ if off > length(s) then begin
+  off:= length(s);
+ end;
+ case akind of
+  0: begin
+   i1:= off;
+   i2:= off+1;
+   if i2 > length(s) then begin
+    i2:= length(s);
+   end;
+   if i1 > i2 then begin
+    i1:= i2;
+   end;
+  end;
+  1: begin
+   i1:= off;
+   while (i1 > 0) and isword(s[i1]) do begin    //s[i1] is char at i1-1
+    dec(i1);
+   end;
+   i2:= off;
+   while (i2 < length(s)) and isword(s[i2+1]) do begin
+    inc(i2);
+   end;
+  end;
+  else begin
+   i1:= 0;
+   i2:= length(s);
+  end;
+ end;
+end;
+
 function gridheadervalid(const w: twidget; const acol: int32): boolean;
 begin
  result:= isgridwidget(w) and (acol >= 0) and
@@ -1114,6 +1187,8 @@ begin
  fitemindex:= aitemindex;
  fitemcol:= aitemcol;
  fisroot:= awidget = nil;
+ fsel1:= -1;
+ fsel2:= -1;
  if fwidget <> nil then begin
   if fitemindex >= 0 then begin
    fhastext:= false;
@@ -1558,7 +1633,33 @@ begin
   sender.registermethodhandler(iftext,'GetNSelections',[],
                                                       @h_getnselections,nil);
   sender.registermethodhandler(iftext,'GetTextAtOffset',
-                  [dbt_int32,dbt_uint32],@h_gettextatoffset,nil);
+                  [dbt_int32,dbt_uint32],@h_textrange,pointer(ptrint(0)));
+  sender.registermethodhandler(iftext,'GetTextBeforeOffset',
+                  [dbt_int32,dbt_uint32],@h_textrange,pointer(ptrint(1)));
+  sender.registermethodhandler(iftext,'GetTextAfterOffset',
+                  [dbt_int32,dbt_uint32],@h_textrange,pointer(ptrint(2)));
+  sender.registermethodhandler(iftext,'GetStringAtOffset',
+                  [dbt_int32,dbt_uint32],@h_textrange,pointer(ptrint(3)));
+  sender.registermethodhandler(iftext,'GetCharacterAtOffset',
+                  [dbt_int32],@h_getcharacteratoffset,nil);
+  sender.registermethodhandler(iftext,'GetSelection',
+                  [dbt_int32],@h_getselection,nil);
+  sender.registermethodhandler(iftext,'SetSelection',
+                  [dbt_int32,dbt_int32,dbt_int32],@h_setselection,nil);
+  sender.registermethodhandler(iftext,'AddSelection',
+                  [dbt_int32,dbt_int32],@h_addselection,nil);
+  sender.registermethodhandler(iftext,'RemoveSelection',
+                  [dbt_int32],@h_removeselection,nil);
+  sender.registermethodhandler(iftext,'SetCaretOffset',
+                  [dbt_int32],@h_setcaretoffset,nil);
+  sender.registermethodhandler(iftext,'GetAttributes',
+                  [dbt_int32],@h_textattributes,pointer(ptrint(0)));
+  sender.registermethodhandler(iftext,'GetAttributeRun',
+                  [dbt_int32,dbt_boolean],@h_textattributes,pointer(ptrint(1)));
+  sender.registermethodhandler(iftext,'GetDefaultAttributes',[],
+                                                @h_defaultattributes,nil);
+  sender.registermethodhandler(iftext,'GetDefaultAttributeSet',[],
+                                                @h_defaultattributes,nil);
  end;
  if fhasaction then begin
   sender.registermethodhandler(ifaction,'GetName',[dbt_int32],
@@ -2581,74 +2682,295 @@ begin
  end;
 end;
 
+function tatspiobject.selrange(out i1,i2: int32): boolean;
+var
+ ed: tinplaceedit;
+begin
+ result:= false;
+ i1:= 0;
+ i2:= 0;
+ ed:= texteditor(fwidget);
+ if (ed <> nil) and (ed.sellength > 0) then begin
+  i1:= ed.selstart;
+  i2:= i1 + ed.sellength;
+  result:= true;
+ end;
+end;
+
+procedure tatspiobject.checkselection();
+var
+ i1,i2: int32;
+begin
+ if not selrange(i1,i2) then begin
+  i1:= -1;
+  i2:= -1;
+ end;
+ if (i1 <> fsel1) or (i2 <> fsel2) then begin
+  fsel1:= i1;
+  fsel2:= i2;
+  server.emitevent(self,ifeventobject,'TextSelectionChanged','',0,0);
+ end;
+end;
+
 procedure tatspiobject.h_getnselections(const amessage: pdbusmessage;
                        const adata: pointer; var ahandled: boolean);
 var
  r: treply;
+ i1,i2: int32;
 begin
  ahandled:= true;
  if newreply(amessage,r) then begin
-  appendint(r.iter,0);
+  if selrange(i1,i2) then begin
+   appendint(r.iter,1);
+  end
+  else begin
+   appendint(r.iter,0);
+  end;
   sendreply(fservice,r);
  end;
 end;
 
-procedure tatspiobject.h_gettextatoffset(const amessage: pdbusmessage;
+procedure tatspiobject.h_textrange(const amessage: pdbusmessage;
                        const adata: pointer; var ahandled: boolean);
+         //adata: 0 = at offset, 1 = before, 2 = after, 3 = string at offset
 var
  r: treply;
- off,kind,i1,i2: int32;
+ off,kind,i1,i2,j1,j2: int32;
+ mode: int32;
  s1: msestring;
-
- function isword(const ch: msechar): boolean;
- begin
-  result:= (ch <> ' ') and (ch <> #9);
- end;
-
 begin
+ dbg('textrange of '+objectpath);
  ahandled:= true;
  if not checkalive(amessage) then begin
   exit;
  end;
+ mode:= ptrint(adata);
  argint(amessage,0,off);
  argint(amessage,1,kind);
  s1:= acctext();
- if off < 0 then begin
-  off:= 0;
- end;
- if off > length(s1) then begin
-  off:= length(s1);
- end;
- case kind of
-  0: begin                                       //character
-   i1:= off;
-   i2:= off+1;
-   if i2 > length(s1) then begin
-    i2:= length(s1);
-   end;
-   if i1 > i2 then begin
-    i1:= i2;
+ if mode <> 3 then begin           //boundary type: word start/end -> word
+  if (kind = 1) or (kind = 2) then begin
+   kind:= 1;
+  end
+  else begin
+   if kind <> 0 then begin
+    kind:= 9;                      //whole text
    end;
   end;
-  1: begin                                       //word
-   i1:= off;
-   while (i1 > 0) and isword(s1[i1]) do begin    //s1[i1] is char at i1-1
-    dec(i1);
-   end;
-   i2:= off;
-   while (i2 < length(s1)) and isword(s1[i2+1]) do begin
-    inc(i2);
+ end;
+ textrange(s1,off,kind,i1,i2);
+ case mode of
+  1: begin                         //before
+   if i1 > 0 then begin
+    textrange(s1,i1-1,kind,j1,j2);
+    i1:= j1;
+    i2:= j2;
+   end
+   else begin
+    i2:= 0;
    end;
   end;
-  else begin                                     //line, sentence: whole text
-   i1:= 0;
-   i2:= length(s1);
+  2: begin                         //after
+   if i2 < length(s1) then begin
+    textrange(s1,i2,kind,j1,j2);
+    i1:= j1;
+    i2:= j2;
+   end
+   else begin
+    i1:= length(s1);
+   end;
   end;
  end;
  if newreply(amessage,r) then begin
   appendstring(r.iter,utf8(copy(s1,i1+1,i2-i1)));
   appendint(r.iter,i1);
   appendint(r.iter,i2);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getcharacteratoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ off: int32;
+ s1: msestring;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,off);
+ s1:= acctext();
+ if newreply(amessage,r) then begin
+  if (off >= 0) and (off < length(s1)) then begin
+   appendint(r.iter,ord(s1[off+1]));
+  end
+  else begin
+   appendint(r.iter,0);
+  end;
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_getselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ num,i1,i2: int32;
+begin
+ dbg('getselection of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,num);
+ if (num <> 0) or not selrange(i1,i2) then begin
+  i1:= 0;
+  i2:= 0;
+ end;
+ if newreply(amessage,r) then begin
+  appendint(r.iter,i1);
+  appendint(r.iter,i2);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_setselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ num,i1,i2: int32;
+ ed: tinplaceedit;
+ ok: boolean;
+begin
+ dbg('setselection of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,num);
+ argint(amessage,1,i1);
+ argint(amessage,2,i2);
+ ed:= texteditor(fwidget);
+ ok:= (ed <> nil) and (num = 0) and (i2 > i1) and (i1 >= 0);
+ if ok then begin
+  ed.selstart:= i1;
+  ed.sellength:= i2-i1;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,ok);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_addselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ i1,i2: int32;
+ ed: tinplaceedit;
+ ok: boolean;
+begin
+ dbg('addselection of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,i1);
+ argint(amessage,1,i2);
+ ed:= texteditor(fwidget);
+ ok:= (ed <> nil) and (i2 > i1) and (i1 >= 0) and (ed.sellength = 0);
+ if ok then begin
+  ed.selstart:= i1;
+  ed.sellength:= i2-i1;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,ok);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_removeselection(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ num: int32;
+ ed: tinplaceedit;
+ ok: boolean;
+begin
+ dbg('removeselection of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,num);
+ ed:= texteditor(fwidget);
+ ok:= (ed <> nil) and (num = 0) and (ed.sellength > 0);
+ if ok then begin
+  ed.sellength:= 0;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,ok);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_setcaretoffset(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ off: int32;
+ ed: tinplaceedit;
+ ok: boolean;
+begin
+ dbg('setcaretoffset of '+objectpath);
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ argint(amessage,0,off);
+ ed:= texteditor(fwidget);
+ ok:= (ed <> nil) and (off >= 0) and (off <= length(acctext()));
+ if ok then begin
+  ed.curindex:= off;
+ end;
+ if newreply(amessage,r) then begin
+  appendbool(r.iter,ok);
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_textattributes(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+         //no attributes, the whole text is one run
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if not checkalive(amessage) then begin
+  exit;
+ end;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('{ss}'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
+  appendint(r.iter,0);
+  appendint(r.iter,length(acctext()));
+  sendreply(fservice,r);
+ end;
+end;
+
+procedure tatspiobject.h_defaultattributes(const amessage: pdbusmessage;
+                       const adata: pointer; var ahandled: boolean);
+var
+ r: treply;
+ sub: dbusmessageiter;
+begin
+ ahandled:= true;
+ if newreply(amessage,r) then begin
+  dbus_message_iter_open_container(@r.iter,DBUS_TYPE_ARRAY,pcchar('{ss}'),@sub);
+  dbus_message_iter_close_container(@r.iter,@sub);
   sendreply(fservice,r);
  end;
 end;
@@ -3242,6 +3564,9 @@ begin
  if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
   o1:= objectforwidget(twidget(sender.getassistivewidget()));
   emitevent(o1,ifeventobject,'TextCaretMoved','',aindex,0);
+  if o1 <> nil then begin
+   o1.checkselection();
+  end;
  end;
  if fnext <> nil then begin
   fnext.doeditindexmoved(sender,aindex);
