@@ -44,7 +44,7 @@ uses
   stackform,projecttreeform,findinfileform,cpuform,disassform,memoryform,
   threadsform,mseguiglob,symbolform,
   targetconsole,main,mseguiintf,{msestockobjects,}regunitgroups,guitemplates,
-  msegraphutils,msefont,stringconsts;
+  msegraphutils,msefont,stringconsts{$ifdef linux},mseatspi{$endif};
 begin
  registerfontalias('mseide_source',gui_getdefaultfontnames[stf_courier],
                     fam_fixnooverwrite,16);
