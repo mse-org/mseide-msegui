@@ -50,6 +50,7 @@ type
  tfp_gui_windowvisible = function(id: winidty): boolean;
  tfp_gui_setwindowstate = function(id: winidty; size: windowsizety; visible: boolean): guierrorty;
  tfp_gui_setwindowcaption = function(id: winidty; const caption: msestring): guierrorty;
+ tfp_gui_setwindowtag = function(id: winidty; const tag: msestring): guierrorty;
  tfp_gui_setwindowicon = function(id: winidty; const icon,mask: pixmapty): guierrorty;
  tfp_gui_setwindowopacity = function(id: winidty; const opacity: real): guierrorty;
  tfp_gui_setsizeconstraints = function(id: winidty; const min,max: sizety): guierrorty;
@@ -152,6 +153,7 @@ var
  fp_gui_windowvisible: tfp_gui_windowvisible;
  fp_gui_setwindowstate: tfp_gui_setwindowstate;
  fp_gui_setwindowcaption: tfp_gui_setwindowcaption;
+ fp_gui_setwindowtag: tfp_gui_setwindowtag;
  fp_gui_setwindowicon: tfp_gui_setwindowicon;
  fp_gui_setwindowopacity: tfp_gui_setwindowopacity;
  fp_gui_setsizeconstraints: tfp_gui_setsizeconstraints;
@@ -442,6 +444,11 @@ end;
 function gui_setwindowcaption(id: winidty; const caption: msestring): guierrorty;
 begin
  result:= fp_gui_setwindowcaption(id, caption);
+end;
+
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
+begin
+ result:= fp_gui_setwindowtag(id, tag);
 end;
 
 function gui_setwindowicon(id: winidty; const icon,mask: pixmapty): guierrorty;
@@ -749,6 +756,7 @@ begin
  fp_gui_windowvisible:= tfp_gui_windowvisible(@mseguiintfx11.gui_windowvisible);
  fp_gui_setwindowstate:= tfp_gui_setwindowstate(@mseguiintfx11.gui_setwindowstate);
  fp_gui_setwindowcaption:= tfp_gui_setwindowcaption(@mseguiintfx11.gui_setwindowcaption);
+ fp_gui_setwindowtag:= tfp_gui_setwindowtag(@mseguiintfx11.gui_setwindowtag);
  fp_gui_setwindowicon:= tfp_gui_setwindowicon(@mseguiintfx11.gui_setwindowicon);
  fp_gui_setwindowopacity:= tfp_gui_setwindowopacity(@mseguiintfx11.gui_setwindowopacity);
  fp_gui_setsizeconstraints:= tfp_gui_setsizeconstraints(@mseguiintfx11.gui_setsizeconstraints);
@@ -852,6 +860,7 @@ begin
  fp_gui_windowvisible:= tfp_gui_windowvisible(@mseguiintfwl.gui_windowvisible);
  fp_gui_setwindowstate:= tfp_gui_setwindowstate(@mseguiintfwl.gui_setwindowstate);
  fp_gui_setwindowcaption:= tfp_gui_setwindowcaption(@mseguiintfwl.gui_setwindowcaption);
+ fp_gui_setwindowtag:= tfp_gui_setwindowtag(@mseguiintfwl.gui_setwindowtag);
  fp_gui_setwindowicon:= tfp_gui_setwindowicon(@mseguiintfwl.gui_setwindowicon);
  fp_gui_setwindowopacity:= tfp_gui_setwindowopacity(@mseguiintfwl.gui_setwindowopacity);
  fp_gui_setsizeconstraints:= tfp_gui_setsizeconstraints(@mseguiintfwl.gui_setsizeconstraints);

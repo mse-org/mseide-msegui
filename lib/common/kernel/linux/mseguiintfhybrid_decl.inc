@@ -48,6 +48,7 @@ function gui_getwindowdesktop(const id: winidty): integer;
 function gui_windowvisible(id: winidty): boolean;
 function gui_setwindowstate(id: winidty; size: windowsizety; visible: boolean): guierrorty;
 function gui_setwindowcaption(id: winidty; const caption: msestring): guierrorty;
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
 function gui_setwindowicon(id: winidty; const icon,mask: pixmapty): guierrorty;
 function gui_setwindowopacity(id: winidty; const opacity: real): guierrorty;
 function gui_setsizeconstraints(id: winidty; const min,max: sizety): guierrorty;

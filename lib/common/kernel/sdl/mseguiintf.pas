@@ -1432,6 +1432,11 @@ begin
  end;
 end;
 
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
+begin
+ result:= gue_ok;      //not used on this backend
+end;
+
 function composeicon(const icon,mask: pixmapty): PSDL_Surface;
 var
  si,sm,sr: CSDL_Surface;

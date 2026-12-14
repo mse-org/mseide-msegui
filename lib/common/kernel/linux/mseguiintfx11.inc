@@ -1903,6 +1903,11 @@ begin
  gdi_unlock;
 end;
 
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
+begin
+ result:= gue_ok;      //not used on this backend
+end;
+
 function gui_setwindowicon(id: winidty; const icon,mask: pixmapty): guierrorty;
 var
  hints: pxwmhints;

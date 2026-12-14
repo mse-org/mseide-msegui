@@ -1595,6 +1595,11 @@ begin
  end;
 end;
 
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
+begin
+ result:= gue_ok;      //not used on this backend
+end;
+
 function composeicon(const icon,mask: pixmapty): hicon;
 var
  iconinfo1: iconinfo;

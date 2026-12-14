@@ -2533,6 +2533,17 @@ begin
  result:= gue_ok;
 end;
 
+function gui_setwindowtag(id: winidty; const tag: msestring): guierrorty;
+var
+ win: twlwindow;
+begin
+ win:= findwin(id);
+ if win <> nil then begin
+  wlc_settag(win,stringtoutf8ansi(tag));
+ end;
+ result:= gue_ok;
+end;
+
 function gui_getwindowrect(id: winidty; out rect: rectty): guierrorty;
 var
  win: twlwindow;

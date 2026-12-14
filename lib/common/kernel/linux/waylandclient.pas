@@ -28,7 +28,7 @@ interface
 uses
  ctypes,BaseUnix,sysutils,msesoftsurface,waylandbase,waylandcore,
  waylandxdgshell,waylandviewporter,waylandfractionalscale,waylandxdgoutput,
- waylandxdgactivation,xkbcommon;
+ waylandxdgactivation,waylandxdgtopleveltag,xkbcommon;
 
 type
  twlwindowkind = (wlk_toplevel,wlk_popup,wlk_tooltip);
@@ -59,7 +59,7 @@ type
    visible,configured,pendingpresent: boolean;
    maximized,fullscreen,activated: boolean;
    pendw,pendh: integer;        //size from the last configure, 0 = none
-   title,appid: string;
+   title,appid,tag: string;       //tag: xdg_toplevel_tag, stable name of the window
    minw,minh,maxw,maxh: integer;
    popupx,popupy: integer;      //relative to the parent
    grab: boolean;
@@ -168,6 +168,7 @@ procedure wlc_show(const win: twlwindow);
 procedure wlc_hide(const win: twlwindow);
 procedure wlc_setsize(const win: twlwindow; const w,h: integer);
 procedure wlc_settitle(const win: twlwindow; const atitle: string);
+procedure wlc_settag(const win: twlwindow; const atag: string);
 procedure wlc_setsizeconstraints(const win: twlwindow; const minw,minh,maxw,maxh: integer);
 procedure wlc_setmaximized(const win: twlwindow; const value: boolean);
 procedure wlc_setfullscreen(const win: twlwindow; const value: boolean);
@@ -218,6 +219,7 @@ var
  display,registry,compositor,shm,wmbase,seat,output: pointer;
  viewporter,fracmgr: pointer;   //wp_viewporter, wp_fractional_scale_manager_v1
  activation: pointer;           //xdg_activation_v1
+ tagmgr: pointer;               //xdg_toplevel_tag_manager_v1
  xdgoutmgr,xdgout: pointer;     //zxdg_output_manager_v1, zxdg_output_v1
  logw,logh: integer;            //logical size of the output, 0 = unknown
  outscale: integer = 1;         //integer scale of the output
@@ -1217,6 +1219,9 @@ begin
    xdg_toplevel_add_listener(toplevel,@tll,win);
    xdg_toplevel_set_title(toplevel,pchar(title));
    xdg_toplevel_set_app_id(toplevel,pchar(appid));
+   if (tagmgr <> nil) and (tag <> '') then begin
+    xdg_toplevel_tag_manager_v1_set_toplevel_tag(tagmgr,toplevel,pchar(tag));
+   end;
    if (parent <> nil) and (parent.toplevel <> nil) then begin
     xdg_toplevel_set_parent(toplevel,parent.toplevel);
    end;
@@ -1334,6 +1339,17 @@ begin
  if (win <> nil) and (w > 0) and (h > 0) and
               ((w <> win.width) or (h <> win.height)) then begin
   applysize(win,w,h);
+ end;
+end;
+
+procedure wlc_settag(const win: twlwindow; const atag: string);
+begin
+ if win <> nil then begin
+  win.tag:= atag;                  //sent when the toplevel is created
+  if (win.toplevel <> nil) and (tagmgr <> nil) and (atag <> '') then begin
+   xdg_toplevel_tag_manager_v1_set_toplevel_tag(tagmgr,win.toplevel,
+                                                                 pchar(atag));
+  end;
  end;
 end;
 
@@ -2618,6 +2634,9 @@ begin
  end;
  if s = 'xdg_activation_v1' then begin
   activation:= wl_registry_bind(reg,name,@xdg_activation_v1_interface,1);
+ end;
+ if s = 'xdg_toplevel_tag_manager_v1' then begin
+  tagmgr:= wl_registry_bind(reg,name,@xdg_toplevel_tag_manager_v1_interface,1);
  end;
  if s = 'zxdg_output_manager_v1' then begin
   xdgoutmgr:= wl_registry_bind(reg,name,@zxdg_output_manager_v1_interface,1);

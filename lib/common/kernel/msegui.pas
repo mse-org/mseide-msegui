@@ -16166,6 +16166,13 @@ begin
   if fcaption <> '' then begin
    gui_setwindowcaption(fwindow.id,fcaption);
   end;
+  if fownerwidget.name <> '' then begin       //stable name for the compositor
+   gui_setwindowtag(fwindow.id,fownerwidget.name);
+  end
+  else begin
+   gui_setwindowtag(fwindow.id,fownerwidget.classname);
+  end;
+  
   {$ifndef usesdl}
   if fopacity <> emptyreal then begin
    gui_setwindowopacity(fwindow.id,fopacity);
