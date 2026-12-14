@@ -2002,7 +2002,7 @@ var
  map: colormapsty;
 begin
  map:= colormapsty((longword(color) shr speccolorshift));
- color:= colorty(longword(color) and not speccolormask);
+ color:= colorty(longword(color) and speccolorvaluemask);
  if map = cm_rgb then begin
   result:= rgbtriplety(color);
  end
@@ -2027,7 +2027,7 @@ var
  map: colormapsty;
 begin
  map:= colormapsty((longword(color) shr speccolorshift));
- color:= colorty(longword(color) and not speccolormask);
+ color:= colorty(longword(color) and speccolorvaluemask);
  if map = cm_rgb then begin
   result:= gui_rgbtopixel(color);
  end
@@ -2123,7 +2123,7 @@ var
 begin
  application.initialize; //colormap must be valid
  map:= colormapsty((longword(index) shr speccolorshift));
- index:= colorty(longword(index) and not speccolormask);
+ index:= colorty(longword(index) and speccolorvaluemask);
  dec(map,7);
  result := (map > cm_rgb) and (map <= high(map)) and
      (longword(index) < longword(mapcolorcounts[map]));
@@ -2135,7 +2135,7 @@ var
 begin
  application.initialize; //colormap must be valid
  map:= colormapsty((longword(index) shr speccolorshift));
- index:= colorty(longword(index) and not speccolormask);
+ index:= colorty(longword(index) and speccolorvaluemask);
  dec(map,7);
  if (map <= cm_rgb) or (map > high(map)) or
        (longword(index) >= longword(mapcolorcounts[map])) then begin

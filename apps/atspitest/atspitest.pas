@@ -17,7 +17,10 @@ uses
  {$ifdef FPC}{$ifdef unix}cthreads,{$endif}{$endif}
  classes,msegui,mseforms,msetypes,msestrings,msetimer,msesimplewidgets,
  msedataedits,msegraphedits,msemenus,mseact,msetabs,msegrids,mseeditglob,
- msewidgets,mseglob,mseatspi,sysutils;
+ msewidgets,mseglob,
+ {$ifdef unix}mseatspi,{$endif}
+ {$ifdef mswindows}msemsaa,{$endif}
+ sysutils;
 
 var
  sdldebug: boolean = true;
@@ -155,6 +158,7 @@ end;
 
 procedure ttester.dotimer(const sender: tobject);
 begin
+{$ifdef unix}
  if getenvironmentvariable('NOATSPI') <> '' then begin
   say('AT-SPI not started (NOATSPI)');
   exit;
@@ -165,10 +169,24 @@ begin
  else begin
   say('AT-SPI failed: '+atspilasterror());
  end;
+{$endif}
+{$ifdef mswindows}
+ if msaaenabled() then begin
+  say('MSAA enabled');
+ end
+ else begin
+  say('MSAA not enabled (MSEMSAA=0?)');
+ end;
+{$endif}
 end;
 
 begin
+{$ifdef unix}
  atspidebug:= sdldebug;
+{$endif}
+{$ifdef mswindows}
+ msaadebug:= sdldebug;
+{$endif}
  say('1 start');
  tester:= ttester.create();         //the timer is started after the show
  application.createform(tmainform,fo);
@@ -314,6 +332,12 @@ begin
  say('2 running');
  application.run();
  say('3 finished');
+ {$ifdef unix}
  atspidisable();
  say('4 atspi stopped');
+ {$endif}
+ {$ifdef mswindows}
+ msaadisable();
+ say('4 msaa stopped');
+ {$endif}
 end.

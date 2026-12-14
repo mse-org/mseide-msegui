@@ -16166,11 +16166,11 @@ begin
   if fcaption <> '' then begin
    gui_setwindowcaption(fwindow.id,fcaption);
   end;
-  if fownerwidget.name <> '' then begin       //stable name for the compositor
-   gui_setwindowtag(fwindow.id,fownerwidget.name);
+    if fownerwidget.name <> '' then begin       //stable name for the compositor
+   gui_setwindowtag(fwindow.id,msestring(fownerwidget.name));
   end
   else begin
-   gui_setwindowtag(fwindow.id,fownerwidget.classname);
+   gui_setwindowtag(fwindow.id,msestring(fownerwidget.classname));
   end;
   
   {$ifndef usesdl}

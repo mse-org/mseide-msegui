@@ -66,6 +66,7 @@ type
 const
  maxopacity = $00ffffff;
  speccolormask =         $f0000000;
+ speccolorvaluemask =    $0fffffff;       //inverse of speccolormask
  speccolorshift = 28;
  cl_functional = colorty($80000000);
  cl_mapped =     colorty($90000000);
