@@ -14,8 +14,8 @@
   object, the widgets are child objects. Name, value, description, role,
   state, location, focus, hit test, navigation, default action, events for
   focus and check box state.
-  Not yet: menu items, tab pages, grid cells, slider and progress bar
-  values, text caret and selection.
+  Menu bars, popup menus and menu items, tab bars and their tabs are virtual
+  objects. Not yet: text caret and selection.
 
   The unit starts itself unless the environment variable MSEMSAA is 0.
   MSEMSAADEBUG=1 writes the requests to stderr. }
@@ -37,7 +37,7 @@ var
 implementation
 uses
  windows,activex,classes,mclasses,sysutils,mseguiintf,msegdi32gdi,
- mseassistiveserver,mseassistiveclient,msegui,mseguiglob,mseglob,
+ mseassistiveserver,mseassistiveclient,mseapplication,msegui,mseguiglob,mseglob,
  msegraphutils,mseact,mseshapes,msemenus,msemenuwidgets,msegrids,
  msesimplewidgets,msegraphedits,msetabs,mseeditglob,msegridsglob,msetimer,
  mseedit,mseinplaceedit;
@@ -59,12 +59,15 @@ const
  hr_membernotfound = -2147352573;   //hex 80020003
 
  role_titlebar = $01;
+ role_columnheader = $19;
+ role_cell = $1d;
  role_menubar = $02;
  role_alert = $08;
  role_window = $09;
  role_client = $0a;
  role_menupopup = $0b;
  role_menuitem = $0c;
+ role_separator = $15;
  role_pane = $10;
  role_dialog = $12;
  role_grouping = $14;
@@ -76,20 +79,31 @@ const
  role_radiobutton = $2d;
  role_progressbar = $30;
  role_slider = $33;
+ role_pagetab = $25;
  role_pagetablist = $3c;
 
  state_unavailable = $00000001;
+ state_selected = $00000002;
  state_focused = $00000004;
  state_checked = $00000010;
  state_readonly = $00000040;
  state_invisible = $00008000;
+ state_offscreen = $00010000;
  state_focusable = $00100000;
+ state_selectable = $00200000;
+ state_haspopup = $40000000;
 
+ event_system_alert = $0002;
+ event_system_foreground = $0003;
+ event_system_dialogstart = $0010;
+ event_system_menustart = $0004;
+ event_system_menupopupstart = $0006;
  event_object_show = $8002;
  event_object_statechange = $800a;
  event_object_namechange = $800c;
  event_object_valuechange = $800e;
  event_object_focus = $8005;
+ event_object_selection = $8006;
 
  navdir_next = 5;
  navdir_previous = 6;
@@ -97,6 +111,7 @@ const
  navdir_lastchild = 8;
 
  selflag_takefocus = 1;
+ selflag_takeselection = 2;
 
 type
  tvariantarg = packed record       //VARIANT, 16 bytes (32 bit), 24 (64 bit)
@@ -152,12 +167,16 @@ type
  end;
 
  tmsaaserver = class;
+ tmsaaitemkindty = (ik_widget,ik_cell,ik_header,ik_text,ik_menuitem,
+                         ik_tab);
 
  tmsaaobject = class(tinterfacedobject,iaccessible)
   private
    fserver: tmsaaserver;
-   fwidget: twidget;
+   fwidget: twidget;            //the grid for cells and headers
    fid: int32;
+   fkind: tmsaaitemkindty;
+   frow,fcol: int32;            //cell, header: fcol, menu item, tab: frow
    function defunct(): boolean;
    function isroot(): boolean;
    function resolve(const v: tvariantarg; out aobj: tmsaaobject): hresult;
@@ -175,7 +194,8 @@ type
    function objdefaultaction(): msestring;
   public
    constructor create(const aserver: tmsaaserver; const awidget: twidget;
-                                                         const aid: int32);
+                                                         const aid: int32;
+                  const akind: tmsaaitemkindty; const arow,acol: int32);
    //IDispatch
    function GetTypeInfoCount(out count: longint): hresult; stdcall;
    function GetTypeInfo(index,localeid: longint; out typeinfo): hresult;
@@ -249,6 +269,8 @@ type
    function start(): boolean;
    procedure stop();
    function objectforwidget(const awidget: twidget): tmsaaobject;
+   function objectforitem(const awidget: twidget; const akind: tmsaaitemkindty;
+                         const arow,acol: int32): tmsaaobject;
    function objectbyid(const aid: int32): tmsaaobject;
    procedure notify(const aevent: card32; const aobj: tmsaaobject);
    procedure dosysevent(const awindow: winidty; var aevent: syseventty;
@@ -303,11 +325,12 @@ type
  end;
 
  tpopupmenuwidgetcracker = class(tpopupmenuwidget);
+ tmenuitemcracker = class(tmenuitem);
 
  tmsaaautostarter = class
   private
-   ftimer: tsimpletimer;
-   procedure dotimer(const sender: tobject);
+   fdone: boolean;
+   procedure doidle(var again: boolean);
   public
    constructor create();
    destructor destroy(); override;
@@ -415,6 +438,447 @@ begin
  result:= changefileext(extractfilename(paramstr(0)),'');
 end;
 
+//the text of a message box is painted by the message widget itself, it
+//is published as a virtual static text child
+
+function hasmessagetext(const w: twidget): boolean;
+begin
+ result:= (w <> nil) and (w.parentwidget = nil) and
+         (asf_message in ac(w).getassistiveflags()) and
+         (ac(w).getassistivetext() <> '');
+end;
+
+//slider and progress bar, both have a value between 0 and 1
+
+function isvaluewidget(const w: twidget): boolean;
+begin
+ result:= (w <> nil) and ((w is tcustomslider) or (w is tcustomprogressbar));
+end;
+
+function widgetpercent(const w: twidget; out apercent: int32): boolean;
+var
+ r1: realty;
+begin
+ result:= false;
+ apercent:= 0;
+ r1:= emptyreal;
+ if w is tcustomslider then begin
+  r1:= tcustomslider(w).value;
+ end
+ else begin
+  if w is tcustomprogressbar then begin
+   r1:= tcustomprogressbar(w).value;
+  end;
+ end;
+ if r1 <> emptyreal then begin
+  apercent:= round(r1*100);                 //whole percent, no float noise
+  result:= true;
+ end;
+end;
+
+//menu helpers, same rules as in mseatspi
+
+function ismenuwidget(const w: twidget): boolean;
+begin
+ result:= w is tpopupmenuwidget;
+end;
+
+function menuofwidget(const w: twidget): tmenuitem;
+begin
+ result:= nil;
+ if w is tpopupmenuwidget then begin
+  result:= tpopupmenuwidgetcracker(w).flayout.menu;
+ end;
+end;
+
+function menuitemcount(const w: twidget): int32;
+var
+ m1: tmenuitem;
+begin
+ result:= 0;
+ m1:= menuofwidget(w);
+ if (m1 <> nil) and (tmenuitemcracker(m1).fsubmenu <> nil) then begin
+  result:= tmenuitemcracker(m1).fsubmenu.count;
+ end;
+end;
+
+function menuitemof(const w: twidget; const aindex: int32): tmenuitem;
+var
+ m1: tmenuitem;
+begin
+ result:= nil;
+ m1:= menuofwidget(w);
+ if (m1 <> nil) and (tmenuitemcracker(m1).fsubmenu <> nil) and
+        (aindex >= 0) and (aindex < tmenuitemcracker(m1).fsubmenu.count) then begin
+  result:= tmenuitemcracker(m1).fsubmenu[aindex];
+ end;
+end;
+
+function menuitemhassubmenu(const aitem: tmenuitem): boolean;
+begin
+ result:= (tmenuitemcracker(aitem).fsubmenu <> nil) and
+                                (tmenuitemcracker(aitem).fsubmenu.count > 0);
+end;
+
+function menuitemcaption(const aitem: tmenuitem): msestring;
+var
+ i1: int32;
+begin
+ result:= '';
+ if aitem <> nil then begin
+  result:= tmenuitemcracker(aitem).getiassistiveclient().
+                                                    getassistiveselfcaption();
+  for i1:= length(result) downto 1 do begin     //remove hotkey markers
+   if result[i1] = '&' then begin
+    delete(result,i1,1);
+   end;
+  end;
+ end;
+end;
+
+function menuitemisseparator(const w: twidget; const aindex: int32): boolean;
+var
+ item1: tmenuitem;
+begin
+ item1:= menuitemof(w,aindex);
+ result:= (item1 <> nil) and
+               (mao_separator in tmenuitemcracker(item1).finfo.options);
+end;
+
+function menuitemstate(const w: twidget; const aindex: int32): card32;
+var
+ item1: tmenuitem;
+ st: actionstatesty;
+ opt1: menuactionoptionsty;
+begin
+ result:= state_invisible;
+ item1:= menuitemof(w,aindex);
+ if item1 = nil then begin
+  exit;
+ end;
+ st:= tmenuitemcracker(item1).finfo.state;
+ opt1:= tmenuitemcracker(item1).finfo.options;
+ result:= 0;
+ if as_disabled in st then begin
+  result:= result or state_unavailable;
+ end
+ else begin
+  result:= result or state_selectable or state_focusable;
+ end;
+ if (as_invisible in st) or not w.showing then begin
+  result:= result or state_invisible;
+ end;
+ if (w is tpopupmenuwidget) and
+                       (tpopupmenuwidget(w).activeitem = aindex) then begin
+  result:= result or state_selected or state_focused;
+ end;
+ if (opt1 * [mao_checkbox,mao_radiobutton] <> []) and
+                                                   (as_checked in st) then begin
+  result:= result or state_checked;
+ end;
+ if menuitemhassubmenu(item1) then begin
+  result:= result or state_haspopup;
+ end;
+end;
+
+function menuitemactionname(const w: twidget; const aindex: int32): msestring;
+var
+ item1: tmenuitem;
+begin
+ result:= '';
+ item1:= menuitemof(w,aindex);
+ if (item1 <> nil) and item1.canactivate then begin
+  if menuitemhassubmenu(item1) then begin
+   result:= 'Open';
+  end
+  else begin
+   result:= 'Execute';
+  end;
+ end;
+end;
+
+function menuitemdoaction(const w: twidget; const aindex: int32): boolean;
+var
+ item1: tmenuitem;
+begin
+ item1:= menuitemof(w,aindex);
+ result:= (item1 <> nil) and item1.canactivate;
+ if result then begin
+  if menuitemhassubmenu(item1) then begin
+   tpopupmenuwidget(w).activeitem:= aindex;         //opens the submenu
+  end
+  else begin
+   item1.asyncexecute();
+  end;
+ end;
+end;
+
+function menuitemselect(const w: twidget; const aindex: int32): boolean;
+var
+ item1: tmenuitem;
+begin
+ item1:= menuitemof(w,aindex);
+ result:= (item1 <> nil) and item1.canactivate;
+ if result then begin
+  tpopupmenuwidget(w).activeitem:= aindex;
+ end;
+end;
+
+function menucellrect(const w: twidget; const aindex: int32): rectty;
+begin                                                //widget relative
+ result:= nullrect;
+ if (w is tpopupmenuwidget) and (aindex >= 0) and
+      (aindex < length(tpopupmenuwidgetcracker(w).flayout.cells)) then begin
+  result:= tpopupmenuwidgetcracker(w).flayout.cells[aindex].dimouter;
+ end;
+end;
+
+function menuitematpos(const w: twidget; const apos: pointty): int32;
+var
+ i1: int32;
+begin
+ result:= -1;
+ if w is tpopupmenuwidget then begin
+  for i1:= 0 to high(tpopupmenuwidgetcracker(w).flayout.cells) do begin
+   if pointinrect(apos,menucellrect(w,i1)) then begin
+    result:= i1;
+    break;
+   end;
+  end;
+ end;
+end;
+
+function findmenuwidget(const w: twidget;
+                                const amenu: iassistiveclientmenu): twidget;
+var
+ i1: int32;
+ m1: tmenuitem;
+begin
+ result:= nil;
+ if w is tpopupmenuwidget then begin
+  m1:= menuofwidget(w);
+  if (m1 <> nil) and (pointer(tmenuitemcracker(m1).getiassistiveclient()) =
+                                                         pointer(amenu)) then begin
+   result:= w;
+   exit;
+  end;
+ end;
+ for i1:= 0 to w.widgetcount-1 do begin
+  result:= findmenuwidget(w.widgets[i1],amenu);
+  if result <> nil then begin
+   exit;
+  end;
+ end;
+end;
+
+function menuwidgetfor(const amenu: iassistiveclientmenu): twidget;
+var
+ i1: int32;
+ w: twidget;
+begin
+ result:= nil;
+ for i1:= 0 to application.windowcount-1 do begin
+  w:= application.windows[i1].owner;
+  if w <> nil then begin
+   result:= findmenuwidget(w,amenu);
+   if result <> nil then begin
+    exit;
+   end;
+  end;
+ end;
+end;
+
+//tab bar helpers, same rules as in mseatspi
+
+function tabcount(const w: twidget): int32;
+begin
+ result:= 0;
+ if (w is tcustomtabbar) and (tcustomtabbar(w).tabs <> nil) then begin
+  result:= tcustomtabbar(w).tabs.count;       //tabs is nil while destroyed
+ end;
+end;
+
+function tabof(const w: twidget; const aindex: int32): ttab;
+begin
+ result:= nil;
+ if (w is tcustomtabbar) and (tcustomtabbar(w).tabs <> nil) and
+         (aindex >= 0) and (aindex < tcustomtabbar(w).tabs.count) then begin
+  result:= tcustomtabbar(w).tabs[aindex];
+ end;
+end;
+
+function tabcaption(const atab: ttab): msestring;
+var
+ i1: int32;
+begin
+ result:= '';
+ if atab <> nil then begin
+  result:= atab.caption;
+  for i1:= length(result) downto 1 do begin    //remove hotkey markers
+   if result[i1] = '&' then begin
+    delete(result,i1,1);
+   end;
+  end;
+ end;
+end;
+
+function tabenabled(const w: twidget; const aindex: int32): boolean;
+var
+ tab1: ttab;
+begin
+ tab1:= tabof(w,aindex);
+ result:= (tab1 <> nil) and not (ts_disabled in tab1.state) and w.enabled;
+end;
+
+function tabstate(const w: twidget; const aindex: int32): card32;
+var
+ tab1: ttab;
+begin
+ result:= state_invisible;
+ tab1:= tabof(w,aindex);
+ if tab1 = nil then begin
+  exit;
+ end;
+ result:= 0;
+ if tabenabled(w,aindex) then begin
+  result:= result or state_selectable or state_focusable;
+ end
+ else begin
+  result:= result or state_unavailable;
+ end;
+ if (ts_invisible in tab1.state) or not w.showing then begin
+  result:= result or state_invisible;
+ end;
+ if tcustomtabbar(w).activetab = aindex then begin
+  result:= result or state_selected;
+  if w.focused then begin
+   result:= result or state_focused;
+  end;
+ end;
+end;
+
+function tabselect(const w: twidget; const aindex: int32): boolean;
+begin
+ result:= tabenabled(w,aindex);
+ if result then begin
+  tcustomtabbar(w).activetab:= aindex;
+ end;
+end;
+
+function tabatpos(const w: twidget; const apos: pointty): int32;
+var
+ i1: int32;
+begin
+ result:= -1;
+ for i1:= 0 to tabcount(w)-1 do begin
+  if pointinrect(apos,tcustomtabbar(w).assistivetabrect(i1)) then begin
+   result:= i1;
+   break;
+  end;
+ end;
+end;
+
+//grid helpers, same rules as in mseatspi
+
+function isgridwidget(const w: twidget): boolean;
+         //string grid, draw grid: the cells are virtual objects,
+         //the cells of widget grids are the widgets
+begin
+ result:= (w is tcustomgrid) and
+                          not (asf_widgetgrid in ac(w).getassistiveflags());
+end;
+
+function gridrowcount(const w: twidget): int32;
+begin
+ result:= 0;
+ if isgridwidget(w) then begin
+  result:= tcustomgrid(w).rowcount;
+ end;
+end;
+
+function gridcolcount(const w: twidget): int32;
+begin
+ result:= 0;
+ if isgridwidget(w) then begin
+  result:= tcustomgrid(w).datacols.count;
+ end;
+end;
+
+function gridcellvalid(const w: twidget; const arow,acol: int32): boolean;
+begin
+ result:= isgridwidget(w) and (arow >= 0) and (acol >= 0) and
+          (arow < tcustomgrid(w).rowcount) and
+                                  (acol < tcustomgrid(w).datacols.count);
+end;
+
+function gridheadervalid(const w: twidget; const acol: int32): boolean;
+begin
+ result:= isgridwidget(w) and (acol >= 0) and
+          (acol < tcustomgrid(w).datacols.count) and
+          (tcustomgrid(w).fixrows.count > 0);
+end;
+
+function gridheadercount(const w: twidget): int32;
+begin
+ result:= 0;
+ if isgridwidget(w) and (tcustomgrid(w).fixrows.count > 0) then begin
+  result:= tcustomgrid(w).datacols.count;
+ end;
+end;
+
+function gridcelltext(const w: twidget; const arow,acol: int32): msestring;
+var
+ gi: iassistiveclientgrid;
+ fl: assistiveflagsty;
+begin
+ result:= '';
+ if gridcellvalid(w,arow,acol) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivecelltext(mgc(acol,arow),fl);
+ end;
+end;
+
+function gridcolcaption(const w: twidget; const acol: int32): msestring;
+var
+ gi: iassistiveclientgrid;
+begin
+ result:= '';
+ if isgridwidget(w) and (acol >= 0) and
+                             (acol < tcustomgrid(w).datacols.count) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivecellcaption(mgc(acol,-1));
+ end;
+end;
+
+function gridfocusedcell(const w: twidget): gridcoordty;
+var
+ gi: iassistiveclientgrid;
+begin
+ result:= mgc(-1,-1);
+ if isgridwidget(w) then begin
+  gi:= tcustomgrid(w);
+  result:= gi.getassistivefocusedcell();
+ end;
+end;
+
+function gridcellrect(const w: twidget; const arow,acol: int32): rectty;
+begin                                                //widget relative
+ result:= nullrect;
+ if gridcellvalid(w,arow,acol) then begin
+  result:= tcustomgrid(w).cellrect(mgc(acol,arow));
+  addpoint1(result.pos,w.clientpos);
+ end;
+end;
+
+function gridheaderrect(const w: twidget; const acol: int32): rectty;
+begin                                                //widget relative
+ result:= nullrect;
+ if gridheadervalid(w,acol) then begin
+  result:= tcustomgrid(w).cellrect(mgc(acol,-1));
+  addpoint1(result.pos,w.clientpos);
+ end;
+end;
+
 //variant helpers
 
 procedure clearvariant(out v: tvariantarg);
@@ -458,11 +922,15 @@ end;
 { tmsaaobject }
 
 constructor tmsaaobject.create(const aserver: tmsaaserver;
-                                 const awidget: twidget; const aid: int32);
+                                 const awidget: twidget; const aid: int32;
+                  const akind: tmsaaitemkindty; const arow,acol: int32);
 begin
  fserver:= aserver;
  fwidget:= awidget;
  fid:= aid;
+ fkind:= akind;
+ frow:= arow;
+ fcol:= acol;
  inherited create();
 end;
 
@@ -473,7 +941,10 @@ end;
 
 function tmsaaobject.isroot(): boolean;
 begin
- result:= (fwidget <> nil) and (asf_toplevel in ac(fwidget).getassistiveflags());
+ //the form container also has asf_toplevel, it is a child of the form
+ result:= (fwidget <> nil) and (fkind = ik_widget) and
+                       (fwidget.parentwidget = nil) and
+                       (asf_toplevel in ac(fwidget).getassistiveflags());
 end;
 
 function tmsaaobject.resolve(const v: tvariantarg;
@@ -515,24 +986,87 @@ end;
 function tmsaaobject.childcount(): int32;
 begin
  result:= 0;
- if not defunct() then begin
-  result:= fwidget.widgetcount;
+ if not defunct() and (fkind = ik_widget) then begin
+  if ismenuwidget(fwidget) then begin       //the menu items
+   result:= menuitemcount(fwidget);
+  end
+  else if fwidget is tcustomtabbar then begin   //the tabs
+   result:= tabcount(fwidget);
+  end
+  else if isgridwidget(fwidget) then begin  //headers first, then the cells
+   result:= gridheadercount(fwidget) +
+                           gridrowcount(fwidget)*gridcolcount(fwidget);
+  end
+  else begin
+   result:= fwidget.widgetcount;
+   if hasmessagetext(fwidget) then begin
+    inc(result);                            //the text comes first
+   end;
+  end;
  end;
 end;
 
 function tmsaaobject.childobject(const aindex: int32): tmsaaobject;
+var
+ hc,cc,i1: int32;
 begin
  result:= nil;
- if not defunct() and (aindex >= 0) and (aindex < fwidget.widgetcount) then begin
-  result:= fserver.objectforwidget(fwidget.widgets[aindex]);
+ if defunct() or (fkind <> ik_widget) or (aindex < 0) then begin
+  exit;
+ end;
+ if ismenuwidget(fwidget) then begin
+  if aindex < menuitemcount(fwidget) then begin
+   result:= fserver.objectforitem(fwidget,ik_menuitem,aindex,-1);
+  end;
+  exit;
+ end;
+ if fwidget is tcustomtabbar then begin
+  if aindex < tabcount(fwidget) then begin
+   result:= fserver.objectforitem(fwidget,ik_tab,aindex,-1);
+  end;
+  exit;
+ end;
+ if isgridwidget(fwidget) then begin
+  hc:= gridheadercount(fwidget);
+  cc:= gridcolcount(fwidget);
+  if aindex < hc then begin
+   result:= fserver.objectforitem(fwidget,ik_header,-1,aindex);
+  end
+  else begin
+   i1:= aindex - hc;
+   if (cc > 0) and (i1 div cc < gridrowcount(fwidget)) then begin
+    result:= fserver.objectforitem(fwidget,ik_cell,i1 div cc,i1 mod cc);
+   end;
+  end;
+ end
+ else begin
+  i1:= aindex;
+  if hasmessagetext(fwidget) then begin
+   if i1 = 0 then begin
+    result:= fserver.objectforitem(fwidget,ik_text,-1,-1);
+    exit;
+   end;
+   dec(i1);
+  end;
+  if i1 < fwidget.widgetcount then begin
+   result:= fserver.objectforwidget(fwidget.widgets[i1]);
+  end;
  end;
 end;
 
 function tmsaaobject.parentobject(): tmsaaobject;
 begin
  result:= nil;
- if not defunct() and not isroot() and (fwidget.parentwidget <> nil) then begin
-  result:= fserver.objectforwidget(fwidget.parentwidget);
+ if defunct() then begin
+  exit;
+ end;
+ if fkind <> ik_widget then begin
+  result:= fserver.objectforwidget(fwidget);             //the grid
+ end
+ else begin
+  if not isroot() and (fwidget.parentwidget <> nil) then begin
+   result:= fserver.objectforwidget(fwidget.parentwidget);
+  end;
  end;
 end;
 
@@ -542,13 +1076,35 @@ var
  p: twidget;
 begin
  result:= -1;
- if not defunct() and not isroot() then begin
-  p:= fwidget.parentwidget;
-  if p <> nil then begin
-   for i1:= 0 to p.widgetcount-1 do begin
-    if p.widgets[i1] = fwidget then begin
-     result:= i1;
-     break;
+ if defunct() then begin
+  exit;
+ end;
+ case fkind of
+  ik_header: begin
+   result:= fcol;
+  end;
+  ik_cell: begin
+   result:= gridheadercount(fwidget) + frow*gridcolcount(fwidget) + fcol;
+  end;
+  ik_menuitem,ik_tab: begin
+   result:= frow;
+  end;
+  ik_text: begin
+   result:= 0;
+  end;
+  else begin
+   if not isroot() then begin
+    p:= fwidget.parentwidget;
+    if p <> nil then begin
+     for i1:= 0 to p.widgetcount-1 do begin
+      if p.widgets[i1] = fwidget then begin
+       result:= i1;
+       if hasmessagetext(p) then begin
+        inc(result);
+       end;
+       break;
+      end;
+     end;
     end;
    end;
   end;
@@ -566,12 +1122,40 @@ end;
 function tmsaaobject.objname(): msestring;
 begin
  result:= '';
- if not defunct() then begin
-  result:= widgetcaption(fwidget);
-  if result = '' then begin
-   result:= ac(fwidget).getassistivename();
+ if defunct() then begin
+  exit;
+ end;
+ if fkind = ik_cell then begin
+  result:= gridcelltext(fwidget,frow,fcol);
+  if gridheadervalid(fwidget,fcol) then begin
+   //MSAA has no column header relation: the header is part of the name
+   result:= gridcolcaption(fwidget,fcol)+': '+result;
   end;
-  if (result = '') and isroot() then begin
+  exit;
+ end;
+ if fkind = ik_header then begin
+  result:= gridcolcaption(fwidget,fcol);
+  exit;
+ end;
+ if fkind = ik_text then begin
+  result:= ac(fwidget).getassistivetext();       //text of a message box
+  exit;
+ end;
+ if fkind = ik_menuitem then begin
+  result:= menuitemcaption(menuitemof(fwidget,frow));
+  exit;
+ end;
+ if fkind = ik_tab then begin
+  result:= tabcaption(tabof(fwidget,frow));
+  exit;
+ end;
+ begin
+  result:= widgetcaption(fwidget);
+  if (result = '') and (isroot() or
+          not (asf_toplevel in ac(fwidget).getassistiveflags())) then begin
+   result:= ac(fwidget).getassistivename();    //not for the form container
+  end;
+  if (result = '') and isroot() and not ismenuwidget(fwidget) then begin
    result:= msestring(applicationname());
   end;
  end;
@@ -580,9 +1164,16 @@ end;
 function tmsaaobject.objvalue(): msestring;
 var
  fl: assistiveflagsty;
+ i1: int32;
 begin
  result:= '';
- if not defunct() then begin
+ if not defunct() and (fkind = ik_widget) and isvaluewidget(fwidget) then begin
+  if widgetpercent(fwidget,i1) then begin
+   result:= msestring(inttostr(i1)+'%');
+  end;
+  exit;
+ end;
+ if not defunct() and (fkind = ik_widget) then begin
   fl:= ac(fwidget).getassistiveflags();
   if asf_textedit in fl then begin
    result:= ac(fwidget).getassistivetext();
@@ -593,7 +1184,11 @@ end;
 function tmsaaobject.objdescription(): msestring;
 begin
  result:= '';
- if not defunct() then begin
+ if not defunct() and (fkind = ik_cell) then begin
+  result:= gridcolcaption(fwidget,fcol);           //the column header
+  exit;
+ end;
+ if not defunct() and (fkind = ik_widget) then begin
   if asf_message in ac(fwidget).getassistiveflags() then begin
    result:= ac(fwidget).getassistivetext();      //text of a message box
   end
@@ -612,6 +1207,31 @@ begin
  if defunct() then begin
   exit;
  end;
+ if fkind = ik_cell then begin
+  result:= role_cell;
+  exit;
+ end;
+ if fkind = ik_header then begin
+  result:= role_columnheader;
+  exit;
+ end;
+ if fkind = ik_text then begin
+  result:= role_statictext;
+  exit;
+ end;
+ if fkind = ik_menuitem then begin
+  if menuitemisseparator(fwidget,frow) then begin
+   result:= role_separator;
+  end
+  else begin
+   result:= role_menuitem;
+  end;
+  exit;
+ end;
+ if fkind = ik_tab then begin
+  result:= role_pagetab;
+  exit;
+ end;
  w:= fwidget;
  if w is tpopupmenuwidget then begin
   if mlo_main in tpopupmenuwidgetcracker(w).flayout.options then begin
@@ -626,6 +1246,14 @@ begin
   result:= role_pagetablist;
   exit;
  end;
+ if w is tcustomslider then begin
+  result:= role_slider;
+  exit;
+ end;
+ if w is tcustomprogressbar then begin
+  result:= role_progressbar;
+  exit;
+ end;
  fl:= ac(w).getassistiveflags();
  if not (asf_toplevel in fl) and (w is tcustombooleanedit) then begin
   if w is tcustombooleaneditradio then begin
@@ -636,7 +1264,7 @@ begin
   end;
   exit;
  end;
- if asf_toplevel in fl then begin
+ if isroot() then begin
   if asf_message in fl then begin
    result:= role_alert;
   end
@@ -678,17 +1306,56 @@ end;
 function tmsaaobject.objstate(): card32;
 var
  fl: assistiveflagsty;
+ c1: gridcoordty;
 begin
  result:= 0;
  if defunct() then begin
+  exit;
+ end;
+ if fkind <> ik_widget then begin
+  if fkind = ik_menuitem then begin
+   result:= menuitemstate(fwidget,frow);
+   exit;
+  end;
+  if fkind = ik_tab then begin
+   result:= tabstate(fwidget,frow);
+   exit;
+  end;
+  if fkind = ik_cell then begin
+   result:= state_selectable or state_focusable;
+   if not gridcellvalid(fwidget,frow,fcol) then begin
+    result:= result or state_invisible;
+   end
+   else begin
+    if not (fwidget.showing and
+         tcustomgrid(fwidget).cellvisible(mgc(fcol,frow))) then begin
+     result:= result or state_offscreen;
+    end;
+    c1:= gridfocusedcell(fwidget);
+    if (c1.row = frow) and (c1.col = fcol) then begin
+     result:= result or state_selected;
+     if fwidget.focused then begin
+      result:= result or state_focused;
+     end;
+    end;
+   end;
+  end
+  else begin
+   if not fwidget.showing then begin
+    result:= result or state_invisible;
+   end;
+  end;
   exit;
  end;
  fl:= ac(fwidget).getassistiveflags();
  if asf_disabled in fl then begin
   result:= result or state_unavailable;
  end;
- if fwidget.canfocus() then begin
-  result:= result or state_focusable;
+ if fwidget.canfocus() and not (fwidget is tcustomprogressbar) then begin
+  result:= result or state_focusable;       //a progress bar is only displayed
+ end;
+ if fwidget is tcustomprogressbar then begin
+  result:= result or state_readonly;
  end;
  if asf_focused in fl then begin
   result:= result or state_focused;
@@ -712,14 +1379,45 @@ begin
   result:= nullrect;
  end
  else begin
-  result:= windevrect(fwidget.widgetscreenrect);
+  case fkind of
+   ik_cell: begin
+    result:= gridcellrect(fwidget,frow,fcol);
+    addpoint1(result.pos,fwidget.widgetscreenrect.pos);
+   end;
+   ik_header: begin
+    result:= gridheaderrect(fwidget,fcol);
+    addpoint1(result.pos,fwidget.widgetscreenrect.pos);
+   end;
+   ik_menuitem: begin
+    result:= menucellrect(fwidget,frow);
+    addpoint1(result.pos,fwidget.widgetscreenrect.pos);
+   end;
+   ik_tab: begin
+    result:= tcustomtabbar(fwidget).assistivetabrect(frow);
+    addpoint1(result.pos,fwidget.widgetscreenrect.pos);
+   end;
+   else begin
+    result:= fwidget.widgetscreenrect;
+   end;
+  end;
+  result:= windevrect(result);
  end;
 end;
 
 function tmsaaobject.objdefaultaction(): msestring;
 begin
  result:= '';
- if not defunct() and widgethasaction(fwidget) then begin
+ if not defunct() and (fkind = ik_menuitem) then begin
+  result:= menuitemactionname(fwidget,frow);
+  exit;
+ end;
+ if not defunct() and (fkind = ik_tab) then begin
+  if tabenabled(fwidget,frow) then begin
+   result:= 'Switch';
+  end;
+  exit;
+ end;
+ if not defunct() and (fkind = ik_widget) and widgethasaction(fwidget) then begin
   if fwidget is tcustombooleanedit then begin
    result:= 'Toggle';
   end
@@ -898,6 +1596,7 @@ begin
  result:= resolve(varchild,o1);
  if result = hr_ok then begin
   setvarint(pvarstate,int32(o1.objstate()));
+  dbg('get_accState id '+inttostr(o1.fid)+' '+inttohex(o1.objstate(),8));
  end;
 end;
 
@@ -928,8 +1627,10 @@ end;
 function tmsaaobject.get_accFocus(out pvarChild: tvariantarg): hresult;
                                                                       stdcall;
 var
+ c1: gridcoordty;
  w,w1: twidget;
  o1: tmsaaobject;
+ i1: int32;
 begin
  dbg('get_accFocus id '+inttostr(fid));
  clearvariant(pvarchild);
@@ -938,11 +1639,38 @@ begin
   result:= hr_fail;
   exit;
  end;
+ if fkind <> ik_widget then begin               //cells have no children
+  exit;
+ end;
+ if ismenuwidget(fwidget) then begin              //the active menu item
+  i1:= tpopupmenuwidget(fwidget).activeitem;
+  if (i1 >= 0) and (i1 < menuitemcount(fwidget)) then begin
+   setvarobject(pvarchild,fserver.objectforitem(fwidget,ik_menuitem,i1,-1));
+   result:= hr_ok;
+  end;
+  exit;
+ end;
  w:= nil;
  if fwidget.window <> nil then begin
   w:= fwidget.window.focusedwidget;
  end;
  if w = fwidget then begin
+  if fwidget is tcustomtabbar then begin        //the active tab
+   i1:= tcustomtabbar(fwidget).activetab;
+   if (i1 >= 0) and (i1 < tabcount(fwidget)) then begin
+    setvarobject(pvarchild,fserver.objectforitem(fwidget,ik_tab,i1,-1));
+    result:= hr_ok;
+    exit;
+   end;
+  end;
+  if isgridwidget(fwidget) then begin           //the focused cell
+   c1:= gridfocusedcell(fwidget);
+   if gridcellvalid(fwidget,c1.row,c1.col) then begin
+    setvarobject(pvarchild,fserver.objectforitem(fwidget,ik_cell,c1.row,c1.col));
+    result:= hr_ok;
+    exit;
+   end;
+  end;
   setvarint(pvarchild,0);                       //self
   result:= hr_ok;
   exit;
@@ -991,8 +1719,28 @@ begin
  result:= resolve(varchild,o1);
  if result = hr_ok then begin
   result:= hr_false;
+  if o1.fkind = ik_menuitem then begin
+   if (flagsselect and (selflag_takefocus or selflag_takeselection) <> 0) and
+              menuitemselect(o1.fwidget,o1.frow) then begin
+    result:= hr_ok;
+   end;
+   exit;
+  end;
+  if o1.fkind = ik_tab then begin
+   if (flagsselect and (selflag_takefocus or selflag_takeselection) <> 0) and
+              tabselect(o1.fwidget,o1.frow) then begin
+    result:= hr_ok;
+   end;
+   exit;
+  end;
   if (flagsselect and selflag_takefocus <> 0) and o1.fwidget.canfocus() then begin
    o1.fwidget.setfocus();
+   if (o1.fkind = ik_cell) and gridcellvalid(o1.fwidget,o1.frow,o1.fcol) then begin
+    with tcustomgrid(o1.fwidget) do begin
+     col:= o1.fcol;
+     row:= o1.frow;
+    end;
+   end;
    result:= hr_ok;
   end;
  end;
@@ -1070,6 +1818,7 @@ var
  pt1: pointty;
  rect1: rectty;
  w: twidget;
+ i1: int32;
 begin
  clearvariant(pvarchild);
  result:= hr_false;
@@ -1080,6 +1829,22 @@ begin
  pt1:= winlogpoint(makepoint(xleft,ytop));
  rect1:= fwidget.widgetscreenrect;
  if pointinrect(pt1,rect1) then begin
+  if ismenuwidget(fwidget) then begin
+   i1:= menuitematpos(fwidget,subpoint(pt1,rect1.pos));
+   if i1 >= 0 then begin
+    setvarobject(pvarchild,fserver.objectforitem(fwidget,ik_menuitem,i1,-1));
+    result:= hr_ok;
+    exit;
+   end;
+  end;
+  if fwidget is tcustomtabbar then begin
+   i1:= tabatpos(fwidget,subpoint(pt1,rect1.pos));
+   if i1 >= 0 then begin
+    setvarobject(pvarchild,fserver.objectforitem(fwidget,ik_tab,i1,-1));
+    result:= hr_ok;
+    exit;
+   end;
+  end;
   w:= fwidget.widgetatpos(subpoint(pt1,rect1.pos));
   if (w = nil) or (w = fwidget) then begin
    setvarint(pvarchild,0);                     //self
@@ -1098,11 +1863,23 @@ var
 begin
  result:= resolve(varchild,o1);
  if result = hr_ok then begin
-  if widgethasaction(o1.fwidget) then begin
-   widgetdoaction(o1.fwidget);
+  if o1.fkind = ik_menuitem then begin
+   if not menuitemdoaction(o1.fwidget,o1.frow) then begin
+    result:= hr_false;
+   end;
+  end
+  else if o1.fkind = ik_tab then begin
+   if not tabselect(o1.fwidget,o1.frow) then begin
+    result:= hr_false;
+   end;
   end
   else begin
-   result:= hr_false;
+   if (o1.fkind = ik_widget) and widgethasaction(o1.fwidget) then begin
+    widgetdoaction(o1.fwidget);
+   end
+   else begin
+    result:= hr_false;
+   end;
   end;
  end;
 end;
@@ -1115,8 +1892,36 @@ end;
 
 function tmsaaobject.put_accValue(varChild: tvariantarg;
                                 const szValue: widestring): hresult; stdcall;
+var
+ o1: tmsaaobject;
+ s1: string;
+ i1,i2: int32;
 begin
- result:= hr_notimpl;
+ result:= resolve(varchild,o1);
+ if result = hr_ok then begin
+  result:= hr_notimpl;
+  if (o1.fkind = ik_widget) and (o1.fwidget is tcustomslider) and
+                                              o1.fwidget.enabled then begin
+   s1:= trim(string(szvalue));
+   if (s1 <> '') and (s1[length(s1)] = '%') then begin
+    setlength(s1,length(s1)-1);
+   end;
+   val(s1,i1,i2);
+   if i2 = 0 then begin                     //percent
+    if i1 < 0 then begin
+     i1:= 0;
+    end;
+    if i1 > 100 then begin
+     i1:= 100;
+    end;
+    tcustomslider(o1.fwidget).value:= i1/100;
+    result:= hr_ok;
+   end
+   else begin
+    result:= hr_invalidarg;
+   end;
+  end;
+ end;
 end;
 
 { tmsaaserver }
@@ -1156,7 +1961,7 @@ begin
    assistiveserver:= fnext;
   end;
   fnext:= nil;
-  if application <> nil then begin
+  if applicationallocated() and not applicationdestroyed() then begin
    application.unregistersyseventhandler(@dosysevent);
   end;
  end;
@@ -1198,18 +2003,28 @@ begin
 end;
 
 function tmsaaserver.objectforwidget(const awidget: twidget): tmsaaobject;
+begin
+ result:= objectforitem(awidget,ik_widget,-1,-1);
+end;
+
+function tmsaaserver.objectforitem(const awidget: twidget;
+                    const akind: tmsaaitemkindty;
+                    const arow,acol: int32): tmsaaobject;
 var
  i1: int32;
 begin
  result:= nil;
  if (awidget <> nil) and fstarted then begin
   for i1:= 0 to high(fobjs) do begin
-   if fobjs[i1].fwidget = awidget then begin
-    result:= fobjs[i1];
-    exit;
+   with fobjs[i1] do begin
+    if (fwidget = awidget) and (fkind = akind) and (frow = arow) and
+                                                   (fcol = acol) then begin
+     result:= fobjs[i1];
+     exit;
+    end;
    end;
   end;
-  result:= tmsaaobject.create(self,awidget,fnextid);
+  result:= tmsaaobject.create(self,awidget,fnextid,akind,arow,acol);
   inc(fnextid);
   setlength(fobjs,length(fobjs)+1);
   setlength(frefs,length(frefs)+1);
@@ -1303,12 +2118,21 @@ end;
 
 procedure tmsaaserver.dowindowactivated(const sender: iassistiveclient);
 var
- w1: twidget;
+ w1,w2: twidget;
 begin
+ //Windows itself sends the foreground event for the window. An alert event
+ //on the alert object makes the reader read the whole window, so the alert
+ //event is sent for the message text object only.
  if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
-  w1:= twidget(sender.getassistivewidget()).window.focusedwidget;
-  if w1 <> nil then begin                //announce the focused widget again
-   notify(event_object_focus,objectforwidget(w1));
+  w2:= twidget(sender.getassistivewidget());
+  if w2.showing and hasmessagetext(w2) then begin
+   notify(event_system_alert,objectforitem(w2,ik_text,-1,-1));
+  end
+  else begin
+   w1:= w2.window.focusedwidget;
+   if w1 <> nil then begin              //announce the focused widget again
+    notify(event_object_focus,objectforwidget(w1));
+   end;
   end;
  end;
  if fnext <> nil then begin
@@ -1361,11 +2185,25 @@ end;
 
 procedure tmsaaserver.dofocuschanged(const sender: iassistiveclient;
                                 const oldwidget,newwidget: iassistiveclient);
+var
+ w1: twidget;
+ c1: gridcoordty;
 begin
  dbg('dofocuschanged');
  if (newwidget <> nil) and (newwidget.getassistivewidget() <> nil) then begin
-  notify(event_object_focus,
-               objectforwidget(twidget(newwidget.getassistivewidget())));
+  w1:= twidget(newwidget.getassistivewidget());
+  notify(event_object_focus,objectforwidget(w1));
+  if (w1 is tcustomtabbar) and (tcustomtabbar(w1).activetab >= 0) and
+              (tcustomtabbar(w1).activetab < tabcount(w1)) then begin
+   notify(event_object_focus,                      //the active tab last
+        objectforitem(w1,ik_tab,tcustomtabbar(w1).activetab,-1));
+  end;
+  if isgridwidget(w1) then begin
+   c1:= gridfocusedcell(w1);
+   if gridcellvalid(w1,c1.row,c1.col) then begin     //the cell last
+    notify(event_object_focus,objectforitem(w1,ik_cell,c1.row,c1.col));
+   end;
+  end;
  end;
  if fnext <> nil then begin
   fnext.dofocuschanged(sender,oldwidget,newwidget);
@@ -1388,6 +2226,11 @@ begin
   w1:= twidget(sender.getassistivewidget());
   if w1 is tcustombooleanedit then begin       //check box, radio button
    notify(event_object_statechange,objectforwidget(w1));
+  end
+  else begin
+   if isvaluewidget(w1) then begin             //slider, progress bar
+    notify(event_object_valuechange,objectforwidget(w1));
+   end;
   end;
  end;
  if fnext <> nil then begin
@@ -1411,7 +2254,21 @@ end;
 
 procedure tmsaaserver.docellevent(const sender: iassistiveclientgrid;
                                       const info: celleventinfoty);
+var
+ w1: twidget;
+ o1: tmsaaobject;
 begin
+ if (sender <> nil) and (info.eventkind = cek_focusedcellchanged) and
+                                (sender.getassistivewidget() <> nil) then begin
+  w1:= twidget(sender.getassistivewidget());
+  if gridcellvalid(w1,info.newcell.row,info.newcell.col) then begin
+   o1:= objectforitem(w1,ik_cell,info.newcell.row,info.newcell.col);
+   notify(event_object_selection,o1);
+   if w1.focused then begin
+    notify(event_object_focus,o1);
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.docellevent(sender,info);
  end;
@@ -1498,14 +2355,43 @@ end;
 
 procedure tmsaaserver.doitementer(const sender: iassistiveclient;
                             const items: shapeinfoarty; const aindex: integer);
+var
+ w: twidget;
+ o1: tmsaaobject;
 begin
+ if (sender <> nil) and (aindex >= 0) and
+                                (sender.getassistivewidget() <> nil) then begin
+  w:= twidget(sender.getassistivewidget());
+  //tab bars: ignore mouse hovering over inactive tabs
+  if (w is tcustomtabbar) and (tcustomtabbar(w).activetab = aindex) and
+                                            (aindex < tabcount(w)) then begin
+   dbg('doitementer tab '+inttostr(aindex));
+   o1:= objectforitem(w,ik_tab,aindex,-1);
+   notify(event_object_selection,o1);
+   if w.focused then begin
+    notify(event_object_focus,o1);
+   end;
+  end;
+ end;
  if fnext <> nil then begin
   fnext.doitementer(sender,items,aindex);
  end;
 end;
 
 procedure tmsaaserver.domenuactivated(const sender: iassistiveclientmenu);
+var
+ w: twidget;
 begin
+ dbg('domenuactivated');
+ w:= menuwidgetfor(sender);
+ if w <> nil then begin
+  if mlo_main in tpopupmenuwidgetcracker(w).flayout.options then begin
+   notify(event_system_menustart,objectforwidget(w));
+  end
+  else begin
+   notify(event_system_menupopupstart,objectforwidget(w));
+  end;
+ end;
  if fnext <> nil then begin
   fnext.domenuactivated(sender);
  end;
@@ -1513,7 +2399,16 @@ end;
 
 procedure tmsaaserver.doitementer(const sender: iassistiveclientmenu;
                          const items: menucellinfoarty; const aindex: integer);
+var
+ w: twidget;
 begin
+ dbg('doitementer menu '+inttostr(aindex));
+ if (sender <> nil) and (aindex >= 0) then begin
+  w:= menuwidgetfor(sender);
+  if (w <> nil) and (aindex < menuitemcount(w)) then begin
+   notify(event_object_focus,objectforitem(w,ik_menuitem,aindex,-1));
+  end;
+ end;
  if fnext <> nil then begin
   fnext.doitementer(sender,items,aindex);
  end;
@@ -1529,22 +2424,30 @@ begin
 end;
 
 { tmsaaautostarter }
+//Starts MSAA from the idle handler: the application is initialized by then.
+//(a timer created in the unit initialization crashes on Windows, its mutex
+//does not exist before application.initialize)
 
 constructor tmsaaautostarter.create();
 begin
- ftimer:= tsimpletimer.create(100000,@dotimer,true,[to_single]);
+ application.registeronidle(@doidle);
 end;
 
 destructor tmsaaautostarter.destroy();
 begin
- ftimer.free();
+ if applicationallocated() and not applicationdestroyed() then begin
+  application.unregisteronidle(@doidle);
+ end;
  inherited;
 end;
 
-procedure tmsaaautostarter.dotimer(const sender: tobject);
+procedure tmsaaautostarter.doidle(var again: boolean);
 begin
- if not msaaenable() then begin
-  writeln(stderr,'MSAA: '+msaalasterror());
+ if not fdone then begin
+  fdone:= true;
+  if not msaaenable() then begin
+   writeln(stderr,'MSAA: '+msaalasterror());
+  end;
  end;
 end;
 
