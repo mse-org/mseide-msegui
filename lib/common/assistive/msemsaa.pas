@@ -15,7 +15,11 @@
   state, location, focus, hit test, navigation, default action, events for
   focus and check box state.
   Menu bars, popup menus and menu items, tab bars and their tabs are virtual
-  objects. Not yet: text caret and selection.
+  objects.
+
+  Text edits also implement IAccessibleEx and the UI Automation text
+  pattern (caret, selection, character, word and line ranges), so Narrator
+  can speak caret and word movement. MSEMSAAUIA=0 switches this off.
 
   The unit starts itself unless the environment variable MSEMSAA is 0.
   MSEMSAADEBUG=1 writes the requests to stderr. }
@@ -33,6 +37,7 @@ function msaalasterror(): string;
 
 var
  msaadebug: boolean = false;      //writeln of requests
+ msaauia: boolean = true;         //IAccessibleEx text pattern for edits
 
 implementation
 uses
@@ -57,6 +62,22 @@ const
  hr_fail = -2147467259;             //hex 80004005
  hr_invalidarg = -2147024809;       //hex 80070057
  hr_membernotfound = -2147352573;   //hex 80020003
+ hr_nointerface = -2147467262;      //hex 80004002
+
+ uia_textpatternid = 10014;
+ uia_istextpatternavailableid = 30040;
+ uia_controltypepropertyid = 30003;
+ uia_editcontroltypeid = 50004;
+ uia_text_textselectionchangedevent = 20014;
+ uia_text_textchangedevent = 20015;
+ vt_bool = 11;
+ vt_r8 = 5;
+ vt_unknown = 13;
+
+ tu_character = 0;
+ tu_word = 2;
+ tu_line = 3;
+ tu_paragraph = 4;
 
  role_titlebar = $01;
  role_columnheader = $19;
@@ -102,6 +123,7 @@ const
  event_object_statechange = $800a;
  event_object_namechange = $800c;
  event_object_valuechange = $800e;
+ event_object_textselectionchanged = $8014;
  event_object_focus = $8005;
  event_object_selection = $8006;
 
@@ -166,12 +188,101 @@ type
                                 const szValue: widestring): hresult; stdcall;
  end;
 
+ //UI Automation interfaces (IAccessibleEx, text pattern)
+{$interfaces com}
+
+ imsaccessibleex = interface;
+ imstextrange = interface;
+
+ imsserviceprovider = interface(iunknown)
+  ['{6D5140C1-7436-11CE-8034-00AA006009FA}']
+  function QueryService(const guidservice: tguid; const riid: tguid;
+                                  out ppvobject: pointer): hresult; stdcall;
+ end;
+
+ imsrawprovider = interface(iunknown)
+  ['{D6DD68D1-86FD-4332-8666-9ABEDEA2D24C}']
+  function get_ProviderOptions(out pretval: int32): hresult; stdcall;
+  function GetPatternProvider(patternid: int32;
+                                  out pretval: iunknown): hresult; stdcall;
+  function GetPropertyValue(propertyid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+  function get_HostRawElementProvider(out pretval: pointer): hresult; stdcall;
+ end;
+
+ imsaccessibleex = interface(iunknown)
+  ['{F8B80ADA-2C44-48D0-89BE-5FF23C9CD875}']
+  function GetObjectForChild(idchild: int32;
+                             out pretval: imsaccessibleex): hresult; stdcall;
+  function GetIAccessiblePair(out ppacc: iaccessible;
+                                         out pidchild: int32): hresult; stdcall;
+  function GetRuntimeId(out pretval: pointer): hresult; stdcall;
+  function ConvertReturnedElement(const pin: imsrawprovider;
+                             out ppretvalout: imsaccessibleex): hresult; stdcall;
+ end;
+
+ tuiapoint = record
+  x,y: double;
+ end;
+
+ imstextprovider = interface(iunknown)
+  ['{3589C92C-63F3-4367-99BB-ADA653B77CF2}']
+  function GetSelection(out pretval: pointer): hresult; stdcall;
+  function GetVisibleRanges(out pretval: pointer): hresult; stdcall;
+  function RangeFromChild(const childelement: imsrawprovider;
+                             out pretval: imstextrange): hresult; stdcall;
+  function RangeFromPoint(point: tuiapoint;
+                             out pretval: imstextrange): hresult; stdcall;
+  function get_DocumentRange(out pretval: imstextrange): hresult; stdcall;
+  function get_SupportedTextSelection(out pretval: int32): hresult; stdcall;
+ end;
+
+ imstextrange = interface(iunknown)
+  ['{5347AD7B-C355-46F8-AFF5-909033582F63}']
+  function Clone(out pretval: imstextrange): hresult; stdcall;
+  function Compare(const range: imstextrange;
+                                      out pretval: int32): hresult; stdcall;
+  function CompareEndpoints(endpoint: int32; const targetrange: imstextrange;
+                    targetendpoint: int32; out pretval: int32): hresult; stdcall;
+  function ExpandToEnclosingUnit(aunit: int32): hresult; stdcall;
+  function FindAttribute(attributeid: int32; val: tvariantarg;
+              backward: int32; out pretval: imstextrange): hresult; stdcall;
+  function FindText(const atext: widestring; backward: int32;
+              ignorecase: int32; out pretval: imstextrange): hresult; stdcall;
+  function GetAttributeValue(attributeid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+  function GetBoundingRectangles(out pretval: pointer): hresult; stdcall;
+  function GetEnclosingElement(out pretval: imsrawprovider): hresult; stdcall;
+  function GetText(maxlength: int32; out pretval: widestring): hresult; stdcall;
+  function Move(aunit: int32; count: int32;
+                                      out pretval: int32): hresult; stdcall;
+  function MoveEndpointByUnit(endpoint: int32; aunit: int32; count: int32;
+                                      out pretval: int32): hresult; stdcall;
+  function MoveEndpointByRange(endpoint: int32;
+                  const targetrange: imstextrange;
+                                  targetendpoint: int32): hresult; stdcall;
+  function Select(): hresult; stdcall;
+  function AddToSelection(): hresult; stdcall;
+  function RemoveFromSelection(): hresult; stdcall;
+  function ScrollIntoView(aligntotop: int32): hresult; stdcall;
+  function GetChildren(out pretval: pointer): hresult; stdcall;
+ end;
+
+ imsrangeinfo = interface(iunknown)         //private, for our own ranges
+  ['{7C0E1C32-5B8A-4C1D-9F4B-1A2B3C4D5E6F}']
+  function getstart(): int32;
+  function getend(): int32;
+ end;
+
+{$interfaces corba}
  tmsaaserver = class;
  tmsaaitemkindty = (ik_widget,ik_cell,ik_header,ik_text,ik_menuitem,
                          ik_tab);
 
- tmsaaobject = class(tinterfacedobject,iaccessible)
+ tmsaaobject = class(tinterfacedobject,iaccessible,imsserviceprovider,
+                                imsaccessibleex,imsrawprovider)
   private
+   fuiaused: boolean;           //a client asked for the text pattern
    fserver: tmsaaserver;
    fwidget: twidget;            //the grid for cells and headers
    fid: int32;
@@ -192,6 +303,7 @@ type
    function objstate(): card32;
    function objscreenrect(): rectty;               //device pixels
    function objdefaultaction(): msestring;
+   function hastext(): boolean;                  //edit with text pattern
   public
    constructor create(const aserver: tmsaaserver; const awidget: twidget;
                                                          const aid: int32;
@@ -249,7 +361,81 @@ type
                                 const szName: widestring): hresult; stdcall;
    function put_accValue(varChild: tvariantarg;
                                 const szValue: widestring): hresult; stdcall;
+   //IServiceProvider
+   function QueryService(const guidservice: tguid; const riid: tguid;
+                                  out ppvobject: pointer): hresult; stdcall;
+   //IAccessibleEx
+   function GetObjectForChild(idchild: int32;
+                             out pretval: imsaccessibleex): hresult; stdcall;
+   function GetIAccessiblePair(out ppacc: iaccessible;
+                                         out pidchild: int32): hresult; stdcall;
+   function GetRuntimeId(out pretval: pointer): hresult; stdcall;
+   function ConvertReturnedElement(const pin: imsrawprovider;
+                             out ppretvalout: imsaccessibleex): hresult; stdcall;
+   //IRawElementProviderSimple
+   function get_ProviderOptions(out pretval: int32): hresult; stdcall;
+   function GetPatternProvider(patternid: int32;
+                                  out pretval: iunknown): hresult; stdcall;
+   function GetPropertyValue(propertyid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+   function get_HostRawElementProvider(out pretval: pointer): hresult; stdcall;
    property widget: twidget read fwidget;
+ end;
+
+ tmsaatextprovider = class(tinterfacedobject,imstextprovider)
+  private
+   fobj: tmsaaobject;
+   fref: iaccessible;                  //keeps the object alive
+  public
+   constructor create(const aobj: tmsaaobject);
+   function GetSelection(out pretval: pointer): hresult; stdcall;
+   function GetVisibleRanges(out pretval: pointer): hresult; stdcall;
+   function RangeFromChild(const childelement: imsrawprovider;
+                             out pretval: imstextrange): hresult; stdcall;
+   function RangeFromPoint(point: tuiapoint;
+                             out pretval: imstextrange): hresult; stdcall;
+   function get_DocumentRange(out pretval: imstextrange): hresult; stdcall;
+   function get_SupportedTextSelection(out pretval: int32): hresult; stdcall;
+ end;
+
+ tmsaatextrange = class(tinterfacedobject,imstextrange,imsrangeinfo)
+  private
+   fobj: tmsaaobject;
+   fref: iaccessible;
+   fa,fb: int32;                       //start, end (exclusive), 0 based
+   function text(): msestring;
+   procedure clip();
+  public
+   constructor create(const aobj: tmsaaobject; const a,b: int32);
+   function getstart(): int32;
+   function getend(): int32;
+   function Clone(out pretval: imstextrange): hresult; stdcall;
+   function Compare(const range: imstextrange;
+                                      out pretval: int32): hresult; stdcall;
+   function CompareEndpoints(endpoint: int32; const targetrange: imstextrange;
+                    targetendpoint: int32; out pretval: int32): hresult; stdcall;
+   function ExpandToEnclosingUnit(aunit: int32): hresult; stdcall;
+   function FindAttribute(attributeid: int32; val: tvariantarg;
+              backward: int32; out pretval: imstextrange): hresult; stdcall;
+   function FindText(const atext: widestring; backward: int32;
+              ignorecase: int32; out pretval: imstextrange): hresult; stdcall;
+   function GetAttributeValue(attributeid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+   function GetBoundingRectangles(out pretval: pointer): hresult; stdcall;
+   function GetEnclosingElement(out pretval: imsrawprovider): hresult; stdcall;
+   function GetText(maxlength: int32; out pretval: widestring): hresult; stdcall;
+   function Move(aunit: int32; count: int32;
+                                      out pretval: int32): hresult; stdcall;
+   function MoveEndpointByUnit(endpoint: int32; aunit: int32; count: int32;
+                                      out pretval: int32): hresult; stdcall;
+   function MoveEndpointByRange(endpoint: int32;
+                  const targetrange: imstextrange;
+                                  targetendpoint: int32): hresult; stdcall;
+   function Select(): hresult; stdcall;
+   function AddToSelection(): hresult; stdcall;
+   function RemoveFromSelection(): hresult; stdcall;
+   function ScrollIntoView(aligntotop: int32): hresult; stdcall;
+   function GetChildren(out pretval: pointer): hresult; stdcall;
  end;
 
  tmsaaserver = class(tcomponent,iassistiveserver)
@@ -353,8 +539,30 @@ procedure msaanotifywinevent(event: dword; ahwnd: hwnd; idobject: longint;
                     idchild: longint); stdcall; external 'user32.dll'
                                                        name 'NotifyWinEvent';
 
+function msaasafearraycreatevector(vt: word; lbound: int32;
+                 celements: dword): pointer; stdcall; external 'oleaut32.dll'
+                                                 name 'SafeArrayCreateVector';
+function msaasafearrayputelement(psa: pointer; var index: int32;
+                 pv: pointer): hresult; stdcall; external 'oleaut32.dll'
+                                                 name 'SafeArrayPutElement';
+
+type
+ tuiaraiseproc = function(const provider: imsrawprovider;
+                                     eventid: int32): hresult; stdcall;
+
 const
  iid_iaccessible: tguid = '{618736E0-3C3D-11CF-810C-00AA00389B71}';
+ iid_msaccessibleex: tguid = '{F8B80ADA-2C44-48D0-89BE-5FF23C9CD875}';
+ iid_msrangeinfo: tguid = '{7C0E1C32-5B8A-4C1D-9F4B-1A2B3C4D5E6F}';
+
+var
+ uiaraiseproc: tuiaraiseproc;
+ uiaresolved: boolean;
+
+function sameguid(const a,b: tguid): boolean;
+begin
+ result:= comparemem(@a,@b,sizeof(tguid));
+end;
 
 procedure dbg(const atext: string);
 begin
@@ -876,6 +1084,113 @@ begin                                                //widget relative
  if gridheadervalid(w,acol) then begin
   result:= tcustomgrid(w).cellrect(mgc(acol,-1));
   addpoint1(result.pos,w.clientpos);
+ end;
+end;
+
+//text helpers for the text pattern, offsets are 0 based
+
+function texteditor(const w: twidget): tinplaceedit;
+begin
+ result:= nil;
+ if (w <> nil) and (w is tcustomedit) then begin
+  result:= tcustomedit(w).editor;
+ end;
+end;
+
+function uiaisspace(const ch: msechar): boolean;
+begin
+ result:= (ch = ' ') or (ch = #9) or (ch = #10) or (ch = #13);
+end;
+
+function uiaunitstart(const s: msestring; const aunit,aoff: int32): int32;
+         //start of the unit that contains aoff
+var
+ i1,len: int32;
+begin
+ len:= length(s);
+ i1:= aoff;
+ if i1 < 0 then begin
+  i1:= 0;
+ end;
+ if i1 > len then begin
+  i1:= len;
+ end;
+ case aunit of
+  tu_character: begin
+   result:= i1;
+  end;
+  tu_word,tu_line,tu_paragraph: begin
+   if (i1 >= len) and (len > 0) then begin
+    i1:= len-1;                      //caret at the end: the last unit
+   end;
+   if len = 0 then begin
+    result:= 0;
+   end
+   else begin
+    if aunit = tu_word then begin
+     if uiaisspace(s[i1+1]) then begin
+      while (i1 > 0) and uiaisspace(s[i1]) do begin
+       dec(i1);
+      end;
+     end;
+     while (i1 > 0) and not uiaisspace(s[i1]) do begin
+      dec(i1);
+     end;
+    end
+    else begin
+     while (i1 > 0) and (s[i1] <> #10) do begin
+      dec(i1);
+     end;
+    end;
+    result:= i1;
+   end;
+  end;
+  else begin
+   result:= 0;                       //format, page, document
+  end;
+ end;
+end;
+
+function uiaunitnext(const s: msestring; const aunit,aoff: int32): int32;
+         //start of the unit behind the unit that contains aoff
+var
+ i1,len: int32;
+begin
+ len:= length(s);
+ if aoff >= len then begin
+  result:= len;
+  exit;
+ end;
+ case aunit of
+  tu_character: begin
+   result:= aoff + 1;
+   if result < 0 then begin
+    result:= 0;
+   end;
+  end;
+  tu_word: begin
+   i1:= uiaunitstart(s,aunit,aoff);
+   while (i1 < len) and not uiaisspace(s[i1+1]) do begin
+    inc(i1);
+   end;
+   while (i1 < len) and uiaisspace(s[i1+1]) do begin
+    inc(i1);
+   end;
+   result:= i1;
+  end;
+  tu_line,tu_paragraph: begin
+   i1:= uiaunitstart(s,aunit,aoff);
+   while (i1 < len) and (s[i1+1] <> #10) do begin
+    inc(i1);
+   end;
+   if i1 < len then begin
+    inc(i1);                         //the line break belongs to the line
+   end;
+   result:= i1;
+  end;
+  else begin
+   result:= len;
+  end;
  end;
 end;
 
@@ -1924,6 +2239,597 @@ begin
  end;
 end;
 
+function tmsaaobject.hastext(): boolean;
+begin
+ result:= msaauia and not defunct() and (fkind = ik_widget) and
+          (asf_textedit in ac(fwidget).getassistiveflags()) and
+                                              (texteditor(fwidget) <> nil);
+end;
+
+//IServiceProvider, IAccessibleEx and IRawElementProviderSimple
+
+function tmsaaobject.QueryService(const guidservice: tguid;
+                  const riid: tguid; out ppvobject: pointer): hresult; stdcall;
+begin
+ ppvobject:= nil;
+ result:= hr_nointerface;
+ if hastext() and sameguid(guidservice,iid_msaccessibleex) then begin
+  if queryinterface(riid,ppvobject) = 0 then begin
+   fuiaused:= true;
+   result:= hr_ok;
+  end
+  else begin
+   ppvobject:= nil;
+  end;
+ end;
+end;
+
+function tmsaaobject.GetObjectForChild(idchild: int32;
+                             out pretval: imsaccessibleex): hresult; stdcall;
+begin
+ pretval:= nil;                        //no child has its own object
+ result:= hr_ok;
+end;
+
+function tmsaaobject.GetIAccessiblePair(out ppacc: iaccessible;
+                                         out pidchild: int32): hresult; stdcall;
+begin
+ ppacc:= self;
+ pidchild:= 0;                         //self
+ result:= hr_ok;
+end;
+
+function tmsaaobject.GetRuntimeId(out pretval: pointer): hresult; stdcall;
+begin
+ pretval:= nil;                        //UI Automation makes an id
+ result:= hr_ok;
+end;
+
+function tmsaaobject.ConvertReturnedElement(const pin: imsrawprovider;
+                             out ppretvalout: imsaccessibleex): hresult; stdcall;
+begin
+ ppretvalout:= nil;
+ result:= hr_invalidarg;
+ if (pin <> nil) and (pin.queryinterface(iid_msaccessibleex,
+                                                     ppretvalout) = 0) then begin
+  result:= hr_ok;
+ end;
+end;
+
+function tmsaaobject.get_ProviderOptions(out pretval: int32): hresult; stdcall;
+begin
+ pretval:= 1;                          //ProviderOptions_ServerSideProvider
+ result:= hr_ok;
+end;
+
+function tmsaaobject.GetPatternProvider(patternid: int32;
+                                  out pretval: iunknown): hresult; stdcall;
+var
+ tp: imstextprovider;
+begin
+ pretval:= nil;
+ result:= hr_ok;
+ if (patternid = uia_textpatternid) and hastext() then begin
+  dbg('GetPatternProvider text id '+inttostr(fid));
+  fuiaused:= true;
+  tp:= tmsaatextprovider.create(self);
+  pretval:= tp;
+ end;
+end;
+
+function tmsaaobject.GetPropertyValue(propertyid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+begin
+ clearvariant(pretval);                //empty: not supported here
+ result:= hr_ok;
+ if hastext() then begin
+  case propertyid of
+   uia_istextpatternavailableid: begin
+    pretval.vt:= vt_bool;
+    pretval.data[0]:= $ffff;           //VARIANT_TRUE
+   end;
+   uia_controltypepropertyid: begin
+    setvarint(pretval,uia_editcontroltypeid);
+   end;
+  end;
+ end;
+end;
+
+function tmsaaobject.get_HostRawElementProvider(out pretval: pointer): hresult;
+                                                                      stdcall;
+begin
+ pretval:= nil;
+ result:= hr_ok;
+end;
+
+//text provider
+
+constructor tmsaatextprovider.create(const aobj: tmsaaobject);
+begin
+ fobj:= aobj;
+ fref:= aobj;
+ inherited create();
+end;
+
+function newrangearray(const aobj: tmsaaobject; const a,b: int32): pointer;
+var
+ psa: pointer;
+ r: imstextrange;
+ u: iunknown;
+ i1: int32;
+begin
+ psa:= msaasafearraycreatevector(vt_unknown,0,1);
+ if psa <> nil then begin
+  r:= tmsaatextrange.create(aobj,a,b);
+  u:= r;
+  i1:= 0;
+  msaasafearrayputelement(psa,i1,pointer(u));      //adds a reference
+ end;
+ result:= psa;
+end;
+
+function tmsaatextprovider.GetSelection(out pretval: pointer): hresult;
+                                                                      stdcall;
+var
+ ed: tinplaceedit;
+ i1,i2: int32;
+begin
+ pretval:= nil;
+ result:= hr_fail;
+ if not fobj.defunct() then begin
+  i1:= ac(fobj.fwidget).getassistivecaretindex();
+  if i1 < 0 then begin
+   i1:= 0;
+  end;
+  i2:= i1;
+  ed:= texteditor(fobj.fwidget);
+  if (ed <> nil) and (ed.sellength > 0) then begin
+   i1:= ed.selstart;
+   i2:= i1 + ed.sellength;
+  end;
+  pretval:= newrangearray(fobj,i1,i2);
+  dbg('text GetSelection '+inttostr(i1)+' '+inttostr(i2));
+  if pretval <> nil then begin
+   result:= hr_ok;
+  end;
+ end;
+end;
+
+function tmsaatextprovider.GetVisibleRanges(out pretval: pointer): hresult;
+                                                                      stdcall;
+begin
+ pretval:= nil;
+ result:= hr_fail;
+ if not fobj.defunct() then begin
+  pretval:= newrangearray(fobj,0,length(ac(fobj.fwidget).getassistivetext()));
+  if pretval <> nil then begin
+   result:= hr_ok;
+  end;
+ end;
+end;
+
+function tmsaatextprovider.RangeFromChild(const childelement: imsrawprovider;
+                             out pretval: imstextrange): hresult; stdcall;
+begin
+ pretval:= nil;
+ result:= hr_notimpl;                  //no embedded objects
+end;
+
+function tmsaatextprovider.RangeFromPoint(point: tuiapoint;
+                             out pretval: imstextrange): hresult; stdcall;
+begin
+ pretval:= nil;
+ result:= hr_notimpl;
+end;
+
+function tmsaatextprovider.get_DocumentRange(out pretval: imstextrange): hresult;
+                                                                      stdcall;
+begin
+ pretval:= nil;
+ result:= hr_fail;
+ if not fobj.defunct() then begin
+  pretval:= tmsaatextrange.create(fobj,0,
+                          length(ac(fobj.fwidget).getassistivetext()));
+  result:= hr_ok;
+ end;
+end;
+
+function tmsaatextprovider.get_SupportedTextSelection(out pretval: int32): hresult;
+                                                                      stdcall;
+begin
+ pretval:= 1;                          //SupportedTextSelection_Single
+ result:= hr_ok;
+end;
+
+//text range
+
+constructor tmsaatextrange.create(const aobj: tmsaaobject; const a,b: int32);
+begin
+ fobj:= aobj;
+ fref:= aobj;
+ fa:= a;
+ fb:= b;
+ inherited create();
+ clip();
+end;
+
+function tmsaatextrange.text(): msestring;
+begin
+ result:= '';
+ if not fobj.defunct() then begin
+  result:= ac(fobj.fwidget).getassistivetext();
+ end;
+end;
+
+procedure tmsaatextrange.clip();
+var
+ len: int32;
+begin
+ len:= length(text());
+ if fa < 0 then begin
+  fa:= 0;
+ end;
+ if fa > len then begin
+  fa:= len;
+ end;
+ if fb > len then begin
+  fb:= len;
+ end;
+ if fb < fa then begin
+  fb:= fa;
+ end;
+end;
+
+function tmsaatextrange.getstart(): int32;
+begin
+ result:= fa;
+end;
+
+function tmsaatextrange.getend(): int32;
+begin
+ result:= fb;
+end;
+
+function peerrange(const r: imstextrange; out a,b: int32): boolean;
+var
+ ri: imsrangeinfo;
+begin
+ a:= 0;
+ b:= 0;
+ result:= (r <> nil) and (r.queryinterface(iid_msrangeinfo,ri) = 0);
+ if result then begin
+  a:= ri.getstart();
+  b:= ri.getend();
+ end;
+end;
+
+function tmsaatextrange.Clone(out pretval: imstextrange): hresult; stdcall;
+begin
+ pretval:= tmsaatextrange.create(fobj,fa,fb);
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.Compare(const range: imstextrange;
+                                      out pretval: int32): hresult; stdcall;
+var
+ a,b: int32;
+begin
+ pretval:= 0;
+ result:= hr_ok;
+ if peerrange(range,a,b) and (a = fa) and (b = fb) then begin
+  pretval:= 1;
+ end;
+end;
+
+function tmsaatextrange.CompareEndpoints(endpoint: int32;
+          const targetrange: imstextrange; targetendpoint: int32;
+                                      out pretval: int32): hresult; stdcall;
+var
+ a,b,i1,i2: int32;
+begin
+ pretval:= 0;
+ result:= hr_invalidarg;
+ if peerrange(targetrange,a,b) then begin
+  if endpoint = 0 then begin
+   i1:= fa;
+  end
+  else begin
+   i1:= fb;
+  end;
+  if targetendpoint = 0 then begin
+   i2:= a;
+  end
+  else begin
+   i2:= b;
+  end;
+  pretval:= i1 - i2;
+  result:= hr_ok;
+ end;
+end;
+
+function tmsaatextrange.ExpandToEnclosingUnit(aunit: int32): hresult; stdcall;
+var
+ s1: msestring;
+begin
+ s1:= text();
+ fa:= uiaunitstart(s1,aunit,fa);
+ fb:= uiaunitnext(s1,aunit,fa);
+ if (aunit = tu_character) and (fa >= length(s1)) then begin
+  fb:= fa;                             //empty range at the end
+ end;
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.FindAttribute(attributeid: int32; val: tvariantarg;
+              backward: int32; out pretval: imstextrange): hresult; stdcall;
+begin
+ pretval:= nil;
+ result:= hr_ok;                       //no attributes, nothing found
+end;
+
+function tmsaatextrange.FindText(const atext: widestring; backward: int32;
+              ignorecase: int32; out pretval: imstextrange): hresult; stdcall;
+var
+ s1,s2: msestring;
+ i1,i2,start1: int32;
+begin
+ pretval:= nil;
+ result:= hr_ok;
+ s1:= copy(text(),fa+1,fb-fa);
+ s2:= msestring(atext);
+ if ignorecase <> 0 then begin
+  s1:= mseuppercase(s1);
+  s2:= mseuppercase(s2);
+ end;
+ if s2 <> '' then begin
+  i1:= 0;                              //1 based position, 0: not found
+  start1:= 1;
+  while start1 <= length(s1) do begin
+   i2:= pos(s2,copy(s1,start1,maxint));
+   if i2 = 0 then begin
+    break;
+   end;
+   i1:= start1 + i2 - 1;
+   if backward = 0 then begin
+    break;                             //the first match
+   end;
+   start1:= i1 + 1;                    //the last match
+  end;
+  if i1 > 0 then begin
+   pretval:= tmsaatextrange.create(fobj,fa+i1-1,fa+i1-1+length(s2));
+  end;
+ end;
+end;
+
+function tmsaatextrange.GetAttributeValue(attributeid: int32;
+                                  out pretval: tvariantarg): hresult; stdcall;
+begin
+ clearvariant(pretval);
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.GetBoundingRectangles(out pretval: pointer): hresult;
+                                                                      stdcall;
+var
+ psa: pointer;
+ rect1: rectty;
+ d1: double;
+ i1,i2: int32;
+begin
+ pretval:= nil;
+ result:= hr_fail;
+ if not fobj.defunct() then begin
+  rect1:= fobj.objscreenrect();         //the whole edit
+  psa:= msaasafearraycreatevector(vt_r8,0,4);
+  if psa <> nil then begin
+   for i1:= 0 to 3 do begin
+    case i1 of
+     0: d1:= rect1.x;
+     1: d1:= rect1.y;
+     2: d1:= rect1.cx;
+     else d1:= rect1.cy;
+    end;
+    i2:= i1;
+    msaasafearrayputelement(psa,i2,@d1);
+   end;
+   pretval:= psa;
+   result:= hr_ok;
+  end;
+ end;
+end;
+
+function tmsaatextrange.GetEnclosingElement(out pretval: imsrawprovider): hresult;
+                                                                      stdcall;
+begin
+ pretval:= fobj;
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.GetText(maxlength: int32;
+                                      out pretval: widestring): hresult; stdcall;
+var
+ s1: msestring;
+begin
+ s1:= copy(text(),fa+1,fb-fa);
+ if (maxlength >= 0) and (length(s1) > maxlength) then begin
+  setlength(s1,maxlength);
+ end;
+ pretval:= s1;
+ dbg('range GetText '+inttostr(fa)+' '+inttostr(fb)+' '+string(s1));
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.Move(aunit: int32; count: int32;
+                                      out pretval: int32): hresult; stdcall;
+var
+ s1: msestring;
+ i1,len: int32;
+begin
+ s1:= text();
+ len:= length(s1);
+ pretval:= 0;
+ fa:= uiaunitstart(s1,aunit,fa);
+ if count > 0 then begin
+  while (pretval < count) and (fa < len) do begin
+   fa:= uiaunitnext(s1,aunit,fa);
+   inc(pretval);
+  end;
+ end
+ else begin
+  while (pretval > count) and (fa > 0) do begin
+   fa:= uiaunitstart(s1,aunit,fa-1);
+   dec(pretval);
+  end;
+ end;
+ fb:= uiaunitnext(s1,aunit,fa);
+ if (aunit = tu_character) and (fa >= len) then begin
+  fb:= fa;
+ end;
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.MoveEndpointByUnit(endpoint: int32; aunit: int32;
+                           count: int32; out pretval: int32): hresult; stdcall;
+var
+ s1: msestring;
+ pos1,len: int32;
+begin
+ s1:= text();
+ len:= length(s1);
+ pretval:= 0;
+ if endpoint = 0 then begin
+  pos1:= fa;
+ end
+ else begin
+  pos1:= fb;
+ end;
+ if count > 0 then begin
+  while (pretval < count) and (pos1 < len) do begin
+   pos1:= uiaunitnext(s1,aunit,pos1);
+   inc(pretval);
+  end;
+ end
+ else begin
+  while (pretval > count) and (pos1 > 0) do begin
+   pos1:= uiaunitstart(s1,aunit,pos1-1);
+   dec(pretval);
+  end;
+ end;
+ if endpoint = 0 then begin
+  fa:= pos1;
+  if fb < fa then begin
+   fb:= fa;
+  end;
+ end
+ else begin
+  fb:= pos1;
+  if fa > fb then begin
+   fa:= fb;
+  end;
+ end;
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.MoveEndpointByRange(endpoint: int32;
+        const targetrange: imstextrange; targetendpoint: int32): hresult;
+                                                                      stdcall;
+var
+ a,b,i1: int32;
+begin
+ result:= hr_invalidarg;
+ if peerrange(targetrange,a,b) then begin
+  if targetendpoint = 0 then begin
+   i1:= a;
+  end
+  else begin
+   i1:= b;
+  end;
+  if endpoint = 0 then begin
+   fa:= i1;
+   if fb < fa then begin
+    fb:= fa;
+   end;
+  end
+  else begin
+   fb:= i1;
+   if fa > fb then begin
+    fa:= fb;
+   end;
+  end;
+  clip();
+  result:= hr_ok;
+ end;
+end;
+
+function tmsaatextrange.Select(): hresult; stdcall;
+var
+ ed: tinplaceedit;
+begin
+ result:= hr_fail;
+ if not fobj.defunct() then begin
+  ed:= texteditor(fobj.fwidget);
+  if ed <> nil then begin
+   if fb > fa then begin
+    ed.selstart:= fa;
+    ed.sellength:= fb-fa;
+   end
+   else begin
+    ed.curindex:= fa;
+   end;
+   result:= hr_ok;
+  end;
+ end;
+end;
+
+function tmsaatextrange.AddToSelection(): hresult; stdcall;
+begin
+ result:= hr_notimpl;                  //single selection only
+end;
+
+function tmsaatextrange.RemoveFromSelection(): hresult; stdcall;
+begin
+ result:= hr_notimpl;
+end;
+
+function tmsaatextrange.ScrollIntoView(aligntotop: int32): hresult; stdcall;
+begin
+ result:= hr_ok;
+end;
+
+function tmsaatextrange.GetChildren(out pretval: pointer): hresult; stdcall;
+begin
+ pretval:= msaasafearraycreatevector(vt_unknown,0,0);
+ if pretval <> nil then begin
+  result:= hr_ok;
+ end
+ else begin
+  result:= hr_fail;
+ end;
+end;
+
+procedure uiaraise(const aobj: tmsaaobject; const aeventid: int32);
+var
+ h1: thandle;
+ rp: imsrawprovider;
+ hr1: hresult;
+begin
+ if (aobj <> nil) and aobj.fuiaused and not aobj.defunct() then begin
+  if not uiaresolved then begin
+   uiaresolved:= true;
+   h1:= loadlibrary('uiautomationcore.dll');
+   if h1 <> 0 then begin
+    uiaraiseproc:= tuiaraiseproc(getprocaddress(h1,'UiaRaiseAutomationEvent'));
+   end;
+  end;
+  if assigned(uiaraiseproc) then begin
+   rp:= aobj;
+   hr1:= uiaraiseproc(rp,aeventid);
+   dbg('uia event '+inttostr(aeventid)+' id '+inttostr(aobj.fid)+
+                                          ' result '+inttohex(card32(hr1),8));
+  end;
+ end;
+end;
+
 { tmsaaserver }
 
 constructor tmsaaserver.create(aowner: tcomponent);
@@ -2285,6 +3191,10 @@ end;
 procedure tmsaaserver.doeditcharenter(const sender: iassistiveclientedit;
                                                 const achar: msestring);
 begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  uiaraise(objectforwidget(twidget(sender.getassistivewidget())),
+                                          uia_text_textchangedevent);
+ end;
  if fnext <> nil then begin
   fnext.doeditcharenter(sender,achar);
  end;
@@ -2293,6 +3203,10 @@ end;
 procedure tmsaaserver.doeditchardelete(const sender: iassistiveclientedit;
                                                 const achar: msestring);
 begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  uiaraise(objectforwidget(twidget(sender.getassistivewidget())),
+                                          uia_text_textchangedevent);
+ end;
  if fnext <> nil then begin
   fnext.doeditchardelete(sender,achar);
  end;
@@ -2307,7 +3221,16 @@ end;
 
 procedure tmsaaserver.doeditindexmoved(const sender: iassistiveclientedit;
                                                 const aindex: int32);
+var
+ o1: tmsaaobject;
 begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  o1:= objectforwidget(twidget(sender.getassistivewidget()));
+  if (o1 <> nil) and o1.fuiaused then begin
+   uiaraise(o1,uia_text_textselectionchangedevent);
+  end;
+  notify(event_object_textselectionchanged,o1);      //MSAA event too
+ end;
  if fnext <> nil then begin
   fnext.doeditindexmoved(sender,aindex);
  end;
@@ -2324,6 +3247,10 @@ end;
 procedure tmsaaserver.doedittextblock(const sender: iassistiveclientedit;
                     const amode: edittextblockmodety; const atext: msestring);
 begin
+ if (sender <> nil) and (sender.getassistivewidget() <> nil) then begin
+  uiaraise(objectforwidget(twidget(sender.getassistivewidget())),
+                                          uia_text_textchangedevent);
+ end;
  if fnext <> nil then begin
   fnext.doedittextblock(sender,amode,atext);
  end;
@@ -2481,6 +3408,9 @@ end;
 initialization
  if getenvironmentvariable('MSEMSAADEBUG') = '1' then begin
   msaadebug:= true;
+ end;
+ if getenvironmentvariable('MSEMSAAUIA') = '0' then begin
+  msaauia:= false;
  end;
  if getenvironmentvariable('MSEMSAA') <> '0' then begin
   autostarter:= tmsaaautostarter.create();
