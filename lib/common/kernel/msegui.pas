@@ -3330,7 +3330,7 @@ function debugwidgetname(const awidget: twidget; const atext: string): string;
 
 implementation
 uses
- msesysintf,typinfo,msestreaming,msetimer,msebits,msewidgets,
+ msesysintf,typinfo,msestreaming,msetimer,msebits,msewidgets,msestat,
  mseshapes,
  msestockobjects,
  msefileutils,msedatalist,Math,msesysutils,
@@ -16085,6 +16085,26 @@ begin
  result:= fwindow.id <> 0;
 end;
 
+//
+function windowtagname(const awidget: twidget): msestring;
+         //stable name of a window for the compositor: the name of the key
+         //of the form in the statfile, else the component name, else the
+         //class name
+var
+ intf: istatfile;
+begin
+ result:= '';
+ if mseclasses.getcorbainterface(awidget,typeinfo(istatfile),intf) then begin
+  result:= intf.getstatvarname();
+ end;
+ if result = '' then begin
+  result:= msestring(awidget.name);
+ end;
+ if result = '' then begin
+  result:= msestring(awidget.classname);
+ end;
+end;
+
 procedure twindow.createwindow;
 var
  gc: gcty;
@@ -16166,12 +16186,7 @@ begin
   if fcaption <> '' then begin
    gui_setwindowcaption(fwindow.id,fcaption);
   end;
-    if fownerwidget.name <> '' then begin       //stable name for the compositor
-   gui_setwindowtag(fwindow.id,msestring(fownerwidget.name));
-  end
-  else begin
-   gui_setwindowtag(fwindow.id,msestring(fownerwidget.classname));
-  end;
+  gui_setwindowtag(fwindow.id,windowtagname(fownerwidget));
   
   {$ifndef usesdl}
   if fopacity <> emptyreal then begin
@@ -16184,6 +16199,7 @@ begin
   guierror(gue_illegalstate,self);
  end;
 end;
+//
 
 procedure twindow.destroywindow;
 begin
