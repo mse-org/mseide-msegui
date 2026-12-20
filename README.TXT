@@ -1,9 +1,9 @@
 MSEide+MSEgui Pascal Cross Platform GUI Development System.
 
-2025-12-13 MSEgui Version 5.12.0.
-Copyright (c) 1999-2025 by Martin Schreiber and friends.
+2026-12-20 MSEgui Version 6.0.0.
+Copyright (c) 1999-2026 by Martin Schreiber and friends.
 
-- Compiles with FPC 2.6.4, 3.0.0, 3.0.2, 3.2.0, 3.2.2 or 3.3.1.
+- Compiles with FPC 2.6.4, 3.0.0, 3.0.2, 3.2.0, 3.2.2, 3.2.4 or 3.3.1.
 - Compiles with FPC-LLVM 3.3.1.
 - For FreeBSD-x86_64, FreeBSD-i386, FreeBSD-aarch64.
   Linux-x86_64, Linux-i386,

@@ -47,7 +47,7 @@ uses
  mselistbrowser,projecttreeform,msepipestream,msestringcontainer,msesys,
  msewidgets;
 const
- versiontext = '5.14.0';
+ versiontext = '6.0.0';
  idecaption = 'MSEide';
 
  {$ifndef netbsd}

@@ -1,5 +1,11 @@
 MSEide+MSEgui changes version history
 **********************************************
+Version 6.0.0
+2026-12-20
+Added sdl2,sdl3 and wayland backends.
+Added atspi and msaa assistive interface.
+High DPI aware for all back-ends.
+
 Version 5.12.0
 2025-12-13
 MSEgui: SetChildBounds(self) for transparent forms and other bug fix.

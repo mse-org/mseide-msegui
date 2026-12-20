@@ -41,7 +41,7 @@ uses
  msebitmap,msearrayprops,msethreadcomp,mserichstring,msearrayutils
                    {$ifdef mse_with_ifi},mseifiglob,mseificompglob{$endif};
  const
- mseguiversiontext = '5.14.0';
+ mseguiversiontext = '6.0.0';
  copyrighttext = 'Copyright 1999-2026';
  defaultwidgetcolor = cl_default;
  defaulttoplevelwidgetcolor = cl_background;
