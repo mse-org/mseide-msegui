@@ -44,7 +44,11 @@ uses
   stackform,projecttreeform,findinfileform,cpuform,disassform,memoryform,
   threadsform,mseguiglob,symbolform,
   targetconsole,main,mseguiintf,{msestockobjects,}regunitgroups,guitemplates,
-  msegraphutils,msefont,stringconsts{$ifdef unix},mseatspi{$endif}{$ifdef mswindows},msemsaa{$endif};
+  msegraphutils,msefont,stringconsts
+  {$ifdef unix},mseatspi{$endif}
+  {$if defined(mswindows) and not defined(usesdl2) and not defined(usesdl3)}
+   ,msemsaa
+  {$endif};
 begin
  registerfontalias('mseide_source',gui_getdefaultfontnames[stf_courier],
                     fam_fixnooverwrite,16);
