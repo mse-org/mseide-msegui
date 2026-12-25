@@ -14,7 +14,7 @@ unit msesysintf;
 interface
 
 uses
- msesys,msetypes,msesystypes,msestrings{$ifdef windows},windows{$endif},
+ msesys,msetypes,msesystypes,msestrings{$ifdef windows},windows,msectypes{$endif},
  {$ifdef usesdl3}sdl3msegui,{$else}{$ifdef usesdl2}sdl2msegui,{$endif}{$endif}
  mseguiglob,
  {$ifdef unix}cthreads,cwstring,mselibc,msectypes,baseunix,{$endif}msestream,

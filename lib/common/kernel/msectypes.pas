@@ -8,7 +8,7 @@ uses
  msetypes; //for uint64 in kylix
  {$endif}
 {$endif}
-//todo: win64
+//Windows 64: C long is 32 bit (LLP64), Linux and BSD 64: 64 bit (LP64)
 type
 // from bits/types.h
  __S8_TYPE = shortint;
@@ -20,7 +20,7 @@ type
  __S64_TYPE = int64;
  __U64_TYPE = uint64;
 
-{$ifndef CPU64}
+{$if not defined(CPU64) or defined(mswindows)}
  __ULONGLONGWORD_TYPE = uint64;
  __SLONGLONGWORD_TYPE = int64;
  __SLONGWORD_TYPE = longint;
@@ -42,7 +42,7 @@ type
  __UWORD_TYPE = uint64;
  __SLONG32_TYPE = integer;
  __ULONG32_TYPE = longword;
-{$endif}
+{$ifend}
 
  cchar = char;
  pcchar = ^cchar;

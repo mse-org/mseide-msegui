@@ -1,3 +1,58 @@
+//generated from kernel/windows/msesysintf.pas (implementation), sys_gettimeus
+//is in kernel/sdl/msesysintf.pas (SDL_GetTicks)
+//todo: correct unicode implementation, long filepaths, stubs for win95
+type
+{$packrecords c}
+ PROCESS_BASIC_INFORMATION = record
+     Reserved1: PVOID;
+     PebBaseAddress: pointer;//PPEB;
+     Reserved2: array[0..1] of PVOID;
+     UniqueProcessId: ULONG_PTR;
+     Reserved3: PVOID;
+ end;
+ pPROCESS_BASIC_INFORMATION = ^PROCESS_BASIC_INFORMATION;
+
+var
+ ZwQueryInformationProcess: function(ProcessHandle: HANDLE;
+                  ProcessInformationClass: cint{PROCESSINFOCLASS};
+                  ProcessInformation: PVOID;
+                  ProcessInformationLength: ULONG;
+                  ReturnLength: PULONG): NTSTATUS; stdcall;
+ NtQueryInformationProcess: function(
+                  ProcessHandle: HANDLE;
+                  ProcessInformationClass: cint{PROCESSINFOCLASS};
+                  ProcessInformation: PVOID;
+                  ProcessInformationLength: cULONG;
+                  ReturnLength: PULONG): NTSTATUS; stdcall;
+ GetProcessId: function(Process: HANDLE): DWORD; stdcall;
+
+function procidfromprochandle(const ahandle: prochandlety): procidty;
+var
+ info: PROCESS_BASIC_INFORMATION;
+ len1: culong;
+begin
+ result:= invalidprocid;
+ if getprocessid <> nil then begin
+  result:= getprocessid(ahandle);
+ end
+ else begin
+  if NtQueryInformationProcess <> nil then begin
+   if NtQueryInformationProcess(ahandle,processbasicinformation,@info,
+                                           sizeof(info),@len1) = 0 then begin
+    result:= info.uniqueprocessid;
+   end;
+  end
+  else begin
+   if ZwQueryInformationProcess <> nil then begin
+    if ZwQueryInformationProcess(ahandle,processbasicinformation,@info,
+                                            sizeof(info),@len1) = 0 then begin
+     result:= info.uniqueprocessid;
+    end;
+   end;
+  end;
+ end;
+end;
+
 var
  apphomedir: filenamety;
  userhomedir: filenamety;
@@ -12,9 +67,9 @@ const
  filetimeoffset = -109205.0;
 
 type
- win32threadinfoty = record
-  handle: cardinal;
-  platformdata: array[1..3] of cardinal;
+ win32threadinfoty = record                //64bit
+  handle: thandle;                         //8
+  platformdata: array[1..3] of pointer;
  end;
 
  winfileinfoty = record
@@ -57,20 +112,24 @@ type
   nFileIndexLow: DWORD;
  end;
 
- dirstreamwin32ty = record
-  handle: cardinal;
-  finddatapo: pwin32_find_dataw;
-  last: boolean;
-  drivenum: integer; //for root directory
-  platformdata: array[4..7] of cardinal;
+ dirstreamwin32ty = record                //64bit
+  handle: thandle;                        //8
+  finddatapo: pwin32_find_dataw;          //8
+  last: boolean;                          //4
+  drivenum: integer; //for root directory //4 total 24
+ {$ifdef cpu64}                           //platformdata = 64
+  platformdata: array[3..7] of pointer;
+ {$else}
+  platformdata: array[4..7] of pointer;
+ {$endif}
  end;
- 
+
 const
  TH32CS_SNAPHEAPLIST = $00000001;
  TH32CS_SNAPPROCESS  = $00000002;
  TH32CS_SNAPTHREAD   = $00000004;
  TH32CS_SNAPMODULE   = $00000008;
- TH32CS_SNAPALL      = TH32CS_SNAPHEAPLIST or TH32CS_SNAPPROCESS or 
+ TH32CS_SNAPALL      = TH32CS_SNAPHEAPLIST or TH32CS_SNAPPROCESS or
                        TH32CS_SNAPTHREAD or TH32CS_SNAPMODULE;
  TH32CS_INHERIT      = $80000000;
 type
@@ -90,18 +149,21 @@ type
   szExeFile: array[0..MAX_PATH-1] of char;
  end;
  PPROCESSENTRY32 = ^PROCESSENTRY32;
- 
+
 function CreateToolhelp32Snapshot(dwFlags: dword; th32ProcessId: dword): thandle;
               stdcall; external kernel32 name 'CreateToolhelp32Snapshot';
 function Process32First(hSnapshot: thandle; lppe: PPROCESSENTRY32): BOOL;
               stdcall; external kernel32 name 'Process32First';
 function Process32Next(hSnapshot: thandle; lppe: PPROCESSENTRY32): BOOL;
               stdcall; external kernel32 name 'Process32Next';
-              
+function GetFileInformationByHandle(hFile: THandle;
+                    var lpFileInformation: By_Handle_File_Information): BOOL;
+              stdcall; external 'kernel32' name 'GetFileInformationByHandle';
+
 var
  GetLongPathNameW: function(lpszShortPath: LPCWSTR; lpszLongPath: LPCWSTR;
-                                           cchBuffer: DWORD):DWORD; stdcall;              
- 
+                                           cchBuffer: DWORD):DWORD; stdcall;
+
 function sys_getpid: procidty;
 begin
  result:= getcurrentprocessid;
@@ -200,16 +262,63 @@ begin
  setlength(str1,bufsize);
  int1:= getmodulefilename(hinstance,@str1[1],bufsize-1);
  setlength(str1,int1);
- result:= tomsefilepath(str1);
+ result:= tomsefilepath(msestring(str1));
 end;
 
-
 function sys_getcommandlinearguments: stringarty;
-//function sys_getcommandlinearguments: msestringarty;
+//SDL on Windows: stringarty, see msesysintf.inc and msesys.pas
 begin
  {$ifdef FPC}{$checkpointer off}{$endif}
  result:= parsecommandline(cmdline);
  {$ifdef FPC}{$checkpointer default}{$endif}
+end;
+
+procedure sys_getenvvars(out names: msestringarty; out values: msestringarty);
+var
+ po0,po1,po2,po3: pmsechar;
+ po0a,po1a,po2a,po3a: pchar;
+ str1: ansistring;
+begin
+ if iswin95 then begin
+  po0a:= getenvironmentstringsa();
+  po1a:= po0a;
+  while po1a^ <> #0 do begin
+   po2a:= po1a;
+   while po2a^ <> #0 do begin
+    inc(po2a);
+   end;
+   po3a:= po1a;
+   while (po3a^ <> '=') and (po3a < po2a) do begin
+    inc(po3a);
+   end;
+   str1:= psubstr(po1a,po3a);
+   oemtoansibuff(pointer(str1),pointer(str1),length(str1));
+   additem(names,msestring(str1));
+   str1:= psubstr(po3a+1,po2a);
+   oemtoansibuff(pointer(str1),pointer(str1),length(str1));
+   additem(values,msestring(str1));
+   po1a:= po2a+1;
+  end;
+  freeenvironmentstringsa(po0a);
+ end
+ else begin
+  po0:= getenvironmentstringsw();
+  po1:= po0;
+  while po1^ <> #0 do begin
+   po2:= po1;
+   while po2^ <> #0 do begin
+    inc(po2);
+   end;
+   po3:= po1;
+   while (po3^ <> '=') and (po3 < po2) do begin
+    inc(po3);
+   end;
+   additem(names,psubstr(po1,po3));
+   additem(values,psubstr(po3+1,po2));
+   po1:= po2+1;
+  end;
+  freeenvironmentstringsw(po0);
+ end;
 end;
 
 function sys_getenv(const aname: msestring; out avalue: msestring): boolean;
@@ -229,7 +338,7 @@ begin
     lwo1:= getenvironmentvariablea(pchar(str2),pointer(str1),lwo1);
     result:= lwo1 > 0;
     setlength(str1,lwo1);
-    avalue:= str1;
+    avalue:= msestring(str1);
    end;
   end;
  end
@@ -406,7 +515,7 @@ begin
 
  mstr2:= winfilepath(path,'');
  if iswin95 then begin
-  str1:= mstr2;
+  str1:= ansistring(mstr2);
   if openmode = fm_Create then begin
    handle:= CreateFilea(PChar(str1),openmodes[openmode], //todo: rights -> securityattributes
       ca1, nil, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
@@ -459,6 +568,22 @@ begin
  result:= sye_notimplemented;
 end;
 
+const
+ invalid_set_file_pointer = dword(-1);
+
+function sys_truncatefile(const handle: integer; const size: int64): syserrorty;
+var
+ res: dword;
+ lo1: clong;
+begin
+ result:= sye_ok;
+ lo1:= size shr 32;
+ res:= setfilepointer(handle,size,@lo1,file_begin);
+ if (res = invalid_set_file_pointer) and (getlasterror <> no_error) then begin
+  result:= syelasterror;
+ end;
+end;
+
 function sys_poll(const handle: integer; const kind: pollkindsty;
                             const timeoutms: longword): syserrorty;
                              //0 -> no timeout
@@ -472,8 +597,8 @@ var
  str1,str2: string;
 begin
  if iswin95 then begin
-  str1:= winfilepath(oldfile,'');
-  str2:= winfilepath(newfile,'');
+  str1:= ansistring(winfilepath(oldfile,''));
+  str2:= ansistring(winfilepath(newfile,''));
   if windows.copyfilea(pchar(str1),pchar(str2),false) then begin
    result:= sye_ok;
   end
@@ -495,10 +620,10 @@ end;
 function sys_renamefile(const oldname,newname: filenamety): syserrorty;
 var
  str1,str2: string;
-begin 
+begin
  if iswin95 then begin
-  str1:= winfilepath(oldname,'');
-  str2:= winfilepath(newname,'');
+  str1:= ansistring(winfilepath(oldname,''));
+  str2:= ansistring(winfilepath(newname,''));
   if windows.copyfilea(pchar(str1),pchar(str2),false) then begin
    if windows.deletefilea(pchar(str1)) then begin
     result:= sye_ok;
@@ -513,12 +638,12 @@ begin
  end
  else begin
   if windows.movefileexw(pmsechar(winfilepath(oldname,'')),
-            pmsechar(winfilepath(newname,'')),movefile_replace_existing) then begin
+        pmsechar(winfilepath(newname,'')),movefile_replace_existing) then begin
    result:= sye_ok;
   end
   else begin
    result:= syelasterror;
-  end;  
+  end;
  end;
 end;
 
@@ -527,7 +652,7 @@ var
  str1: string;
 begin
  if iswin95 then begin
-  str1:= winfilepath(filename,'');
+  str1:= ansistring(winfilepath(filename,''));
   if windows.deletefilea(pchar(str1)) then begin
    result:= sye_ok;
   end
@@ -545,13 +670,48 @@ begin
  end;
 end;
 
+function sys_deletedir(const filename: filenamety): syserrorty;
+var
+ str1: string;
+begin
+ if iswin95 then begin
+  str1:= ansistring(winfilepath(filename,''));
+  if windows.removedirectorya(pchar(str1)) then begin
+   result:= sye_ok;
+  end
+  else begin
+   result:= syelasterror;
+  end;
+ end
+ else begin
+  if windows.removedirectoryw(pmsechar(winfilepath(filename,''))) then begin
+   result:= sye_ok;
+  end
+  else begin
+   result:= syelasterror;
+  end;
+ end;
+end;
+
+
 function sys_createdir(const path: msestring;
                  const rights: filerightsty): syserrorty;
 var
  str1: string;
+ str2: msestring;
+ bo1: boolean;
 begin
- str1:= winfilepath(path,'');
- if windows.createdirectory(pchar(str1),nil) then begin //todo: rights -> securityattributes
+ if iswin95 then begin
+  str1:= ansistring(winfilepath(path,''));
+  bo1:= windows.createdirectorya(pchar(str1),nil);
+                           //todo: rights -> securityattributes
+ end
+ else begin
+  str2:= winfilepath(path,'');
+  bo1:= windows.createdirectoryw(pmsechar(str2),nil);
+                           //todo: rights -> securityattributes
+ end;
+ if bo1 then begin
   result:= sye_ok;
  end
  else begin
@@ -567,19 +727,20 @@ end;
 }
 {$ifdef FPC}
 
-function threadexec(infopo : pointer) : longint;
+function threadexec(infopo : pointer) : ptrint;
 begin
 //result:= 0;
 //exit;
- threadinfoty(infopo^).id:= getcurrentthreadid;
+ threadinfoty(infopo^).id:= threadty(getcurrentthreadid);
  result:= threadinfoty(infopo^).threadproc();
+ endthread();
 end;
 
 {$else}
 
 function threadexec(infopo: pointer): integer; stdcall;
 begin
- threadinfoty(infopo^).id:= getcurrentthreadid;
+ threadinfoty(infopo^).id:= threadty(getcurrentthreadid);
  result:= threadinfoty(infopo^).threadproc();
 end;
 
@@ -590,6 +751,7 @@ begin
 {$ifdef FPC}
  with info,win32threadinfoty(platformdata) do begin
   handle:= beginthread(@threadexec,@info,id,stacksize);
+
   if handle = 0 then begin
    result:= sye_thread;
   end
@@ -626,7 +788,7 @@ end;
 
 function sys_getcurrentthread: threadty;
 begin
- result:= getcurrentthreadid;
+ result:= threadty(getcurrentthreadid);
 end;
 
 function sys_issamethread(const a,b: threadty): boolean;
@@ -675,19 +837,19 @@ begin
  getsystemtimeasfiletime(ft1);
  result:= filetimetotime(ft1);
 end;
- 
+
 var
  lastlocaltime: integer;
  gmtoff: real;
 
 function sys_localtimeoffset: tdatetime;
-var                                  
+var
  tinfo: time_zone_information;
  int1: integer;
 begin
  with tinfo do begin
   {$ifdef FPC}
-  case gettimezoneinformation(@tinfo) of 
+  case gettimezoneinformation(@tinfo) of
   {$else}
   case gettimezoneinformation(tinfo) of
   {$endif}
@@ -726,7 +888,7 @@ var
 begin
  getlocaltime(ti1);
  result:= systemtimetodatetime(ti1);
-end; 
+end;
 }
 (*
 function sys_localtimeoffset: tdatetime;
@@ -759,7 +921,7 @@ end;
 }
 function sys_getlangname: string;
 type
- langty = 
+ langty =
  (L_AFRIKAANS,L_ALBANIAN,L_ARABIC,L_ARMENIAN,L_ASSAMESE,
   L_AZERI,L_BASQUE,L_BELARUSIAN,L_BENGALI,L_BULGARIAN,
   L_CATALAN,L_CHINESE,L_CROATIAN,L_CZECH,L_DANISH,
@@ -775,7 +937,7 @@ type
   L_SINDHI,L_SLOVAK,L_SLOVENIAN,L_SPANISH,L_SWAHILI,
   L_SWEDISH,L_SYRIAC,L_TAMIL,L_TATAR,L_TELUGU,L_THAI,
   L_TURKISH,L_UKRAINIAN,L_URDU,L_UZBEK,L_VIETNAMESE);
-  
+
  langinfoty = record
   lang: word; name: string;
  end;
@@ -955,10 +1117,16 @@ begin
  end;
 end;
 
-procedure winfileinfotofileinfo(const winfo: winfileinfoty; const wsize: winfilesizety;
-                         var info: fileinfoty);
+procedure winfileinfotofileinfo(const winfo: winfileinfoty;
+                     const wsize: winfilesizety; var info: fileinfoty);
 begin
  with winfo,info,extinfo1 do begin
+  if file_attribute_directory and dwfileattributes <> 0 then begin
+   info.extinfo1.filetype:= ft_dir;
+  end
+  else begin
+   info.extinfo1.filetype:= ft_reg;
+  end;
   state:= state + [fis_typevalid,fis_extinfo1valid];
   if filetype = ft_dir then begin
    attributes:= [fa_dir];
@@ -1171,7 +1339,7 @@ begin
      if countchars(dirname,msechar('/')) = 2 then begin //list shares
       drivenum:= -2;
       finddatapo:= nil;
-      result:= findserver(copy(ansiuppercase(dirname),3,bigint),
+      result:= findserver(copy(ansiuppercase(ansistring(dirname)),3,bigint),
                               pnetresource(finddatapo));
       if finddatapo <> nil then begin
        result:= sye_ok;
@@ -1180,7 +1348,7 @@ begin
        wo1:= wnetopenenum(resource_globalnet,resourcetype_disk,0,
                     pnetresource(finddatapo),handle);
        if wo1 <> no_error then begin
-        result:= networkerror(wo1);       
+        result:= networkerror(wo1);
        end;
        freemem(finddatapo);
       end;
@@ -1243,123 +1411,6 @@ begin
  result:= sye_ok;
 end;
 
-function sys_getfdinfo(const fd: longint; var info: fileinfoty): boolean;
-var
- info1: windows.by_handle_file_information;
-begin
- clearfileinfo(info);
- result:= getfileinformationbyhandle(fd,info1);
- if result then begin
-//  winfileinfotofileinfo(info1.winfo,info1.wsize,info);
- end;
-end;
-
-function sys_setfdrights(const fd: longint;
-                         const rights: filerightsty;
-                         const filename: filenamety = ''): syserrorty;
-var                           //todo: use security attributes
- info1: WINDOWS.by_handle_file_information;
- fname: filenamety;
- bo1: boolean;
- {
- fmap: thandle;
- pmem: pointer;
- abuf: array[0..max_path] of char;
- wbuf: array[0..max_path] of widechar;
- dwo1: dword;
- }
-begin
- {
- if getfileinformationbyhandle(fd,info1) then begin
-  if s_iwusr in rights then begin
-   info1.winfo.dwfileattributes:= info1.winfo.dwfileattributes and
-                                                not file_attribute_readonly;
-  end
-  else begin
-   info1.winfo.dwfileattributes:= info1.winfo.dwfileattributes or
-                                                    file_attribute_readonly;
-  end;
-  {
-  fmap:= createfilemapping(fd,nil,page_readonly,0,1,nil);
-  if fmap = 0 then begin
-   result:= syelasterror();
-  end
-  else begin
-   pmem:= mapviewoffile(fmap,file_map_read,0,0,1);
-   if pmem = nil then begin
-    result:= syelasterror();
-   end
-   else begin
-    if iswin95 then begin
-     dwo1:= getmappedfilenamea(getcurrentprocess(),pmem,@abuf,max_path);
-    end
-    else begin
-     dwo1:= getmappedfilenamew(getcurrentprocess(),pmem,@wbuf,max_path);
-    end;
-    if dwo1 = 0 then begin
-     result:= syelasterror();
-    end
-    else begin
-
-    end;
-    unmapviewoffile(pmem);
-   end;
-   closehandle(fmap);
-  end;
-  //how to set file attributes from handle on pre XP?
-  }
-  fname:= tosysfilepath(filename);
-  if iswin95 then begin
-   bo1:= setfileattributesa(pchar(string(fname)),info1.winfo.dwfileattributes);
-  end
-  else begin
-   bo1:= setfileattributesw(pwidechar(fname),info1.winfo.dwfileattributes);
-  end;
-  if not bo1 then begin
-   result:= syelasterror();
-  end
-  else begin
-   result:= sye_ok;
-  end;
- end
- else begin
-  result:= syelasterror();
- end;
- }
-end;
-
-function sys_truncatefile(const handle: integer; const size: int64): syserrorty;
-begin
-// todo
-end;
-
-function sys_access(const path: filenamety;
-                                const accessmodes: accessmodesty): syserrorty;
-begin
-// todo
-end;
-                               
-function sys_setfilerights(const path: filenamety;
-                              const rights: filerightsty): syserrorty;
-begin
-// todo
-end;
-
-function sys_getusername: msestring;
-begin
-// todo
-end;
-
-function sys_deletedir(const filename: filenamety): syserrorty;
-begin
-// todo
-end;
-
-function procidfromprochandle(const ahandle: prochandlety): procidty;
-begin
-// todo
-end;
-
 function sys_readdirstream(var stream: dirstreamty; var info: fileinfoty): boolean;
 
  procedure checkinfo;
@@ -1415,7 +1466,8 @@ begin
       if wo1 = no_error then begin
        po2:= strrscan(po1^.lpRemoteName,'\');
        if po2 <> nil then begin
-        info.name:= copy(po1^.lpRemoteName,po2-po1^.lpRemoteName+2,bigint);
+        info.name:= msestring(
+                    copy(po1^.lpRemoteName,po2-po1^.lpRemoteName+2,bigint));
         checkinfo;
        end
        else begin
@@ -1437,13 +1489,14 @@ begin
        else begin
         info.name:= cfilename;
        end;
-
+{
        if file_attribute_directory and dwfileattributes <> 0 then begin
         info.extinfo1.filetype:= ft_dir;
        end
        else begin
         info.extinfo1.filetype:= ft_reg;
        end;
+}
        winfileinfotofileinfo(winfo,wsize,info);
        if infolevel = fil_ext2 then begin
         //read security level
@@ -1507,14 +1560,16 @@ begin
              {$ifdef FPC}@finddata
              {$else}twin32finddataw(finddata){$endif});
  end;
- if cardinal(handle) <> invalid_handle_value then begin
+ if thandle(handle) <> invalid_handle_value then begin
   with win32_find_dataw(finddata) do begin
+{
    if winfo.dwfileattributes and file_attribute_directory <> 0 then begin
     info.extinfo1.filetype:= ft_dir;
    end
    else begin
     info.extinfo1.filetype:= ft_reg;
    end;
+}
    winfileinfotofileinfo(winfo,wsize,info);
    if iswin95 then begin
     info.name:= pwinfilenameaty(@cfilename)^;
@@ -1548,6 +1603,139 @@ begin
  end;
 end;
 
+function sys_getfdinfo(const fd: longint; var info: fileinfoty): boolean;
+var
+ info1: by_handle_file_information;
+begin
+ clearfileinfo(info);
+ result:= getfileinformationbyhandle(fd,info1);
+ if result then begin
+  winfileinfotofileinfo(info1.winfo,info1.wsize,info);
+ end;
+end;
+
+function sys_setfdrights(const fd: longint;
+                         const rights: filerightsty;
+                         const filename: filenamety = ''): syserrorty;
+var                           //todo: use security attributes
+ info1: by_handle_file_information;
+ fname: filenamety;
+ bo1: boolean;
+ {
+ fmap: thandle;
+ pmem: pointer;
+ abuf: array[0..max_path] of char;
+ wbuf: array[0..max_path] of widechar;
+ dwo1: dword;
+ }
+begin
+ if getfileinformationbyhandle(fd,info1) then begin
+  if s_iwusr in rights then begin
+   info1.winfo.dwfileattributes:= info1.winfo.dwfileattributes and
+                                                not file_attribute_readonly;
+  end
+  else begin
+   info1.winfo.dwfileattributes:= info1.winfo.dwfileattributes or
+                                                    file_attribute_readonly;
+  end;
+  {
+  fmap:= createfilemapping(fd,nil,page_readonly,0,1,nil);
+  if fmap = 0 then begin
+   result:= syelasterror();
+  end
+  else begin
+   pmem:= mapviewoffile(fmap,file_map_read,0,0,1);
+   if pmem = nil then begin
+    result:= syelasterror();
+   end
+   else begin
+    if iswin95 then begin
+     dwo1:= getmappedfilenamea(getcurrentprocess(),pmem,@abuf,max_path);
+    end
+    else begin
+     dwo1:= getmappedfilenamew(getcurrentprocess(),pmem,@wbuf,max_path);
+    end;
+    if dwo1 = 0 then begin
+     result:= syelasterror();
+    end
+    else begin
+
+    end;
+    unmapviewoffile(pmem);
+   end;
+   closehandle(fmap);
+  end;
+  //how to set file attributes from handle on pre XP?
+  }
+  fname:= tosysfilepath(filename);
+  if iswin95 then begin
+   bo1:= setfileattributesa(pchar(string(fname)),info1.winfo.dwfileattributes);
+  end
+  else begin
+   bo1:= setfileattributesw(pwidechar(fname),info1.winfo.dwfileattributes);
+  end;
+  if not bo1 then begin
+   result:= syelasterror();
+  end
+  else begin
+   result:= sye_ok;
+  end;
+ end
+ else begin
+  result:= syelasterror();
+ end;
+end;
+
+function sys_access(const path: filenamety;
+                                const accessmodes: accessmodesty): syserrorty;
+begin
+ result:= sye_notimplemented;
+end;
+
+function sys_setfilerights(const path: filenamety;
+                                       const rights: filerightsty): syserrorty;
+var
+ fname: filenamety;
+ dwo1: dword;
+ bo1: boolean;
+begin
+ fname:= tosysfilepath(path);
+ if iswin95 then begin
+  dwo1:= getfileattributesa(pchar(string(fname)));
+ end
+ else begin
+  dwo1:= getfileattributesw(pwidechar(fname));
+ end;
+ if dwo1 = 0 then begin
+  result:= syelasterror();
+ end
+ else begin
+  if s_iwusr in rights then begin
+   dwo1:= dwo1 and not file_attribute_readonly;
+  end
+  else begin
+   dwo1:= dwo1 or file_attribute_readonly;
+  end;
+  if iswin95 then begin
+   bo1:= setfileattributesa(pchar(string(fname)),dwo1);
+  end
+  else begin
+   bo1:= setfileattributesw(pwidechar(fname),dwo1);
+  end;
+  if not bo1 then begin
+   result:= syelasterror();
+  end
+  else begin
+   result:= sye_ok;
+  end;
+ end;
+end;
+{
+function sys_setfdrights(const rights: filerightsty;
+                                       const fd: longint): syserrorty;
+begin
+end;
+}
 function sys_getcurrentdir: msestring;
 var
  ca1: cardinal;
@@ -1558,7 +1746,7 @@ begin
    ca1:= getcurrentdirectorya(0,nil);
    setlength(str1,ca1-1);
   until (ca1 < 2) or (getcurrentdirectorya(ca1,@str1[1]) = ca1-1);
-  result:= str1;
+  result:= msestring(str1);
  end
  else begin
   repeat
@@ -1578,6 +1766,31 @@ function sys_getuserhomedir: filenamety;
 begin
  result:= userhomedir;
 end;
+
+function sys_getusername: msestring;
+var
+ s1: ansistring;
+ ms1: msestring;
+ i1: DWORD;
+begin
+ result:= '';
+ i1:= 256;
+ if iswin95 then begin
+  setlength(s1,i1);
+  if getusernamea(pointer(s1),@i1) then begin
+   setlength(s1,i1-1);
+   result:= msestring(s1);
+  end;
+ end
+ else begin
+  setlength(ms1,i1);
+  if getusernamew(pointer(ms1),@i1) then begin
+   setlength(ms1,i1-1);
+   result:= ms1;
+  end;
+ end;
+end;
+
 
 function sys_gettempdir: filenamety;
 var
@@ -1613,7 +1826,7 @@ var
  str1: string;
 begin
  if iswin95 then begin
-  str1:= tosysfilepath(dirname);
+  str1:= ansistring(tosysfilepath(dirname));
   if not setcurrentdirectorya(pchar(str1)) then begin
    result:= syelasterror;
   end
@@ -1677,51 +1890,11 @@ const
 type
  SHGetFolderPathW = function (hwndowner: HWND; nFolder: integer; hToken: thandle;
                                  dwFlags: DWORD; pszPath: LPTSTR): HRESULT; stdcall;
-
-{$ifdef FPC}
-function DoCompareStringA(const s1, s2: unicodestring; Flags: DWORD): PtrInt;
-  var
-    a1, a2: AnsiString;
-  begin
-    a1:=s1;
-    a2:=s2;
-    SetLastError(0);
-    Result:=CompareStringA(LOCALE_USER_DEFAULT,Flags,pchar(a1),
-      length(a1),pchar(a2),length(a2))-2;
-  end;
-
-function DoCompareStringW(const s1, s2: unicodestring; Flags: DWORD): PtrInt;
-  begin
-    SetLastError(0);
-    Result:=CompareStringW(LOCALE_USER_DEFAULT,Flags,pwidechar(s1),
-      length(s1),pwidechar(s2),length(s2))-2;
-    if GetLastError=0 then
-      Exit;
-    if GetLastError=ERROR_CALL_NOT_IMPLEMENTED then  // Win9x case
-      Result:=DoCompareStringA(s1, s2, Flags);
-    if GetLastError<>0 then
-      RaiseLastOSError;
-  end;
-
-function Win32CompareunicodeString(const s1, s2 : unicodestring) : PtrInt;
-  begin
-    Result:=DoCompareStringW(s1, s2, 0);
-  end;
-
-function Win32CompareTextunicodeString(const s1, s2 : unicodestring) : PtrInt;
-  begin
-    Result:=DoCompareStringW(s1, s2, NORM_IGNORECASE);
-  end;
-{$endif}
-
-
 procedure doinit;
 var
  libhandle: thandle;
  po1: SHGetFolderPathW;
  buffer: array[0..max_path] of widechar;
- info: osversioninfo;
- int1: integer;
 // int1: integer;
 
 begin
@@ -1729,13 +1902,13 @@ begin
  po1:= nil; //compiler warning
  libhandle:= loadlibrary('shell32.dll');
  if libhandle <> 0 then begin
-  {$ifdef FPC}pointer(po1){$else}po1{$endif}:= 
+  {$ifdef FPC}pointer(po1){$else}po1{$endif}:=
                              getprocaddress(libhandle,'SHGetFolderPathW');
   if not assigned(po1) then begin
    freelibrary(libhandle);
    libhandle:= loadlibrary('shfolder.dll');
    if libhandle <> 0 then begin
-      {$ifdef FPC}pointer(po1){$else}po1{$endif}:= 
+      {$ifdef FPC}pointer(po1){$else}po1{$endif}:=
                              getprocaddress(libhandle,'SHGetFolderPathW');
    end;
   end;
@@ -1757,23 +1930,12 @@ begin
  checkprocaddresses(['user32.dll'],
       ['AllowSetForegroundWindow'],
       [{$ifndef FPC}@{$endif}@AllowSetForegroundWindow]);
-{$ifdef FPC}
-// widestringmanager.CompareUnicodeStringProc:=@win32CompareUnicodeString;
-// widestringmanager.CompareTextUnicodeStringProc:=@win32CompareTextUnicodeString;
-{$endif}
-
- info.dwOSVersionInfoSize:= sizeof(info);
- if getversionex(info) then begin
-  with info do begin
-   int1:= dwmajorversion*1000+dwminorversion;
-   cancleartype:= int1 >= 5001;
-   iswin95:= dwPlatformId = ver_platform_win32_windows;
-   if iswin95 then begin
-    iswin98:= (dwMajorVersion >= 4) or
-                (dwMajorVersion = 4) and (dwminorVersion > 0);
-   end;
-  end;
- end;
+ checkprocaddresses(['ntdll.dll'],['ZwQueryInformationProcess'],
+      [@ZwQueryInformationProcess]);
+ checkprocaddresses(['ntdll.dll'],['NtQueryInformationProcess'],
+      [@NtQueryInformationProcess]);
+ checkprocaddresses(['kernel32.dll'],['GetProcessId'],
+      [@GetProcessId]);
 end;
 {
 procedure initformatsettings;

@@ -138,7 +138,9 @@ type
 constructor tftfontcache.create(var ainstance: tftfontcache);
 begin
  initializefreetype([]);
- initializefontconfig([]);
+ {$ifndef mswindows}
+ initializefontconfig([]);  //Windows: font files are found by msefcfontselect
+ {$endif}
  inherited create(tfontcache(ainstance));
 end;
 
@@ -146,7 +148,9 @@ destructor tftfontcache.destroy;
 begin
  inherited;
  releasefreetype;
+ {$ifndef mswindows}
  releasefontconfig;
+ {$endif}
 end;
 
 procedure tftfontcache.internalfreefont(const afont: ptruint);

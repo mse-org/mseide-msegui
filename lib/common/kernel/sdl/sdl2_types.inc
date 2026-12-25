@@ -1,9 +1,12 @@
 const
  {$ifdef windows}
- SDLLibName = 'SDL.dll';
- {$endif}
- {$ifdef linux}
+ SDLLibName = 'SDL2.dll';
+ {$else}
+  {$ifdef darwin}
+ SDLLibName = 'libSDL2.dylib';
+  {$else}
  SDLLibName = 'libSDL2.so';
+  {$endif}
  {$endif}
 
 type

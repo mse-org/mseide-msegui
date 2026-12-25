@@ -860,16 +860,16 @@ function gui_setwindowfocus(id: winidty): guierrorty;
 begin
  result:= gue_windowfocus;
  SDL_ShowWindow(id);
+ SDL_RaiseWindow(id);       //bring to front and ask for the input focus,
+                            //a modal window must not stay hidden
  result:= SDL_CheckError('setwindowfocus');
-
 end;
-
-
 
 function gui_setappfocus(id: winidty): guierrorty;
 begin
  result:= gue_windowfocus;
  SDL_ShowWindow(id);
+ SDL_RaiseWindow(id);
  result:= SDL_CheckError('setappfocus');
 end;
 
@@ -1352,6 +1352,7 @@ begin
   flush(output);
  end;
  SDL_ShowWindow(id);
+ SDL_RaiseWindow(id);       //a window shown later must not stay behind
  if sdldebug then begin
   writeln('SHOWWINDOW after id=',ptruint(id));
   flush(output);
@@ -2650,6 +2651,9 @@ begin
  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
  // Tells SDL2 your ideal preference hierarchy depending on which OS it runs on
  SDL_SetHint('SDL_VIDEODRIVER', 'wayland,cocoa,windows,x11');
+ //Windows: SDL_RaiseWindow works also if the application is not the
+ //foreground one, needed for modal message windows
+ SDL_SetHint('SDL_FORCE_RAISEWINDOW', '1');
  SDL_Init(SDL_INIT_EVERYTHING);
  SDL_CheckError('Init video');
  {$ifdef usesdl3}

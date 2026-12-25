@@ -1410,6 +1410,19 @@ var
  invertblend: cardinal;
 
 
+function monoglyphcolor(const acolor: colorty): colorty;
+//X11 shows the mono glyphs (expander boxes, button glyphs) dark: the
+//foreground cl_transparent (normal rows) and cl_active (focused row, it has
+//the same light grey as the row background) must not be drawn light.
+begin
+ if (acolor = cl_transparent) or (acolor = cl_active) then begin
+  result:= cl_black;
+ end
+ else begin
+  result:= acolor;
+ end;
+end;
+
 procedure gdi_copyarea(var drawinfo: drawinfoty);
 var
  rect1,rect2: SDL_rect;
@@ -1488,7 +1501,7 @@ begin
 
   if mono then begin
    // colors requested by MSEgui for this copy (may be symbolic colors)
-   rgbcolor1:= colortorgb(drawinfo.acolorforeground);
+   rgbcolor1:= colortorgb(monoglyphcolor(drawinfo.acolorforeground));
    rgbcolor2:= colortorgb(drawinfo.acolorbackground);
    fgpix:= $FF000000 or (longword(rgbcolor1.red) shl 16) or
                         (longword(rgbcolor1.green) shl 8) or rgbcolor1.blue;

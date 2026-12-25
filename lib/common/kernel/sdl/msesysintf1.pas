@@ -23,31 +23,44 @@ var
 
 implementation
 uses
- sysutils,dateutils,msedynload;
+ {$ifdef windows}windows,{$endif}sysutils,dateutils,msedynload;
 
 type
  condeventsty = (ce_signal,ce_broadcast);
 
 function sys_getlasterror: Integer;
 begin
- //result:= windows.GetLastError;
+{$ifdef windows}
+ result:= windows.GetLastError;
+{$else}
+ result:= 0;
+{$endif}
 end;
 
 procedure sys_setlasterror(const avalue: integer);
 begin
- //windows.setlasterror(avalue);
+{$ifdef windows}
+ windows.setlasterror(avalue);
+{$endif}
 end;
 
 function sys_geterrortext(aerror: integer): string;
+{$ifdef windows}
 const
  maxlen = 1024;
 var
  int1: integer;
 begin
  setlength(result,maxlen);
- //int1:= formatmessage(format_message_from_system,nil,aerror,0,pchar(result),maxlen,nil);
+ int1:= formatmessage(format_message_from_system,nil,aerror,0,pchar(result),
+                                                                  maxlen,nil);
  setlength(result,int1);
 end;
+{$else}
+begin
+ result:= '';
+end;
+{$endif}
 
 function sys_mutexcreate(out mutex: mutexty): syserrorty;
 begin

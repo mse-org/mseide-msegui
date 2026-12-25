@@ -198,6 +198,234 @@ begin
  end;
 end;
 
+{$ifdef mswindows}
+//Windows: no FontConfig needed, the font files are searched in the
+//Windows font directories by a table of well known font families.
+
+type
+ winfontfamilyty = record
+  names: string;                    //lowercase names separated by '|'
+  fontfiles: array[0..3] of string; //regular,bold,italic,bold italic
+ end;
+
+const
+ winfontfamilycount = 13;
+ winfontfamilies: array[0..winfontfamilycount-1] of winfontfamilyty = (
+  (names: '|arial|helvetica|sans|sans-serif|';
+   fontfiles: ('arial.ttf','arialbd.ttf','ariali.ttf','arialbi.ttf')),
+  (names: '|segoe ui|';
+   fontfiles: ('segoeui.ttf','segoeuib.ttf','segoeuii.ttf','segoeuiz.ttf')),
+  (names: '|tahoma|';
+   fontfiles: ('tahoma.ttf','tahomabd.ttf','tahoma.ttf','tahomabd.ttf')),
+  (names: '|verdana|';
+   fontfiles: ('verdana.ttf','verdanab.ttf','verdanai.ttf','verdanaz.ttf')),
+  (names: '|calibri|';
+   fontfiles: ('calibri.ttf','calibrib.ttf','calibrii.ttf','calibriz.ttf')),
+  (names: '|times new roman|times|serif|';
+   fontfiles: ('times.ttf','timesbd.ttf','timesi.ttf','timesbi.ttf')),
+  (names: '|georgia|';
+   fontfiles: ('georgia.ttf','georgiab.ttf','georgiai.ttf','georgiaz.ttf')),
+  (names: '|courier new|courier|';
+   fontfiles: ('cour.ttf','courbd.ttf','couri.ttf','courbi.ttf')),
+  (names: '|consolas|monospace|mono|';
+   fontfiles: ('consola.ttf','consolab.ttf','consolai.ttf','consolaz.ttf')),
+  (names: '|lucida console|';
+   fontfiles: ('lucon.ttf','lucon.ttf','lucon.ttf','lucon.ttf')),
+  (names: '|dejavu sans|';
+   fontfiles: ('dejavusans.ttf','dejavusans-bold.ttf',
+               'dejavusans-oblique.ttf','dejavusans-boldoblique.ttf')),
+  (names: '|dejavu sans mono|';
+   fontfiles: ('dejavusansmono.ttf','dejavusansmono-bold.ttf',
+               'dejavusansmono-oblique.ttf','dejavusansmono-boldoblique.ttf')),
+  (names: '|dejavu serif|';
+   fontfiles: ('dejavuserif.ttf','dejavuserif-bold.ttf',
+               'dejavuserif-italic.ttf','dejavuserif-bolditalic.ttf'))
+ );
+ //fallback order of the families, -1 = end, kind: 0 = sans, 1 = serif, 2 = mono
+ winfontchains: array[0..2] of array[0..5] of integer =
+   ((0,1,2,3,4,10),(5,6,12,0,-1,-1),(7,8,9,11,0,-1));
+
+var
+ winfontdirs: array[0..1] of string;
+ winfontdirsok: boolean;
+
+procedure initwinfontdirs;
+var
+ str1: string;
+begin
+ if not winfontdirsok then begin
+  winfontdirsok:= true;
+  str1:= getenvironmentvariable('SystemRoot');
+  if str1 = '' then begin
+   str1:= getenvironmentvariable('WINDIR');
+  end;
+  if str1 = '' then begin
+   str1:= 'C:\Windows';
+  end;
+  winfontdirs[0]:= includetrailingpathdelimiter(str1)+'Fonts\';
+  str1:= getenvironmentvariable('LOCALAPPDATA');
+  if str1 <> '' then begin
+   winfontdirs[1]:= includetrailingpathdelimiter(str1)+
+                                                  'Microsoft\Windows\Fonts\';
+  end
+  else begin
+   winfontdirs[1]:= '';
+  end;
+ end;
+end;
+
+function findwinfontfile(const afile: string): string;
+var
+ int1: integer;
+begin
+ result:= '';
+ initwinfontdirs;
+ for int1:= 0 to high(winfontdirs) do begin
+  if (winfontdirs[int1] <> '') and fileexists(winfontdirs[int1]+afile) then begin
+   result:= winfontdirs[int1]+afile;
+   break;
+  end;
+ end;
+end;
+
+function findanywinfontfile: string;
+var
+ int1: integer;
+ info1: tsearchrec;
+begin
+ result:= '';
+ initwinfontdirs;
+ for int1:= 0 to high(winfontdirs) do begin
+  if winfontdirs[int1] <> '' then begin
+   if findfirst(winfontdirs[int1]+'*.ttf',faanyfile,info1) = 0 then begin
+    result:= winfontdirs[int1]+info1.name;
+    findclose(info1);
+    break;
+   end;
+   findclose(info1);
+  end;
+ end;
+end;
+
+function matchwinfontfamily(const aname: string): integer;
+var
+ int1: integer;
+ str1: string;
+begin
+ result:= -1;
+ if aname <> '' then begin
+  str1:= '|'+aname+'|';
+  for int1:= 0 to winfontfamilycount-1 do begin
+   if pos(str1,winfontfamilies[int1].names) > 0 then begin
+    result:= int1;
+    break;
+   end;
+  end;
+ end;
+end;
+
+function pickwinfontfile(const afamily: integer;
+                          const abold,aitalic: boolean): string;
+var
+ int1: integer;
+begin
+ int1:= 0;
+ if abold then begin
+  int1:= 1;
+ end;
+ if aitalic then begin
+  inc(int1,2);
+ end;
+ with winfontfamilies[afamily] do begin
+  result:= findwinfontfile(fontfiles[int1]);
+  if (result = '') and (int1 = 3) then begin
+   result:= findwinfontfile(fontfiles[1]);   //bold only
+  end;
+  if (result = '') and (int1 <> 0) then begin
+   result:= findwinfontfile(fontfiles[0]);   //regular
+  end;
+ end;
+end;
+
+function getfcfontfile(const ainfo: getfontinfoty; out filename: string;
+                            out index: integer; out height: integer): boolean;
+var
+ fontinfo: fontinfoty;
+ name1,str1: string;
+ kind,fam1,int1: integer;
+ bold1,italic1: boolean;
+begin
+ result:= false;
+ filename:= '';
+ index:= 0;
+ height:= 14;
+ setupfontinfo(ainfo.fontdata^,fontinfo);
+ if (fontinfo[fn_pixel_size] <> '') and
+          (not trystrtoint(fontinfo[fn_pixel_size],height) or (height <= 0)) then begin
+  height:= 14;
+ end;
+ name1:= '';
+ kind:= 0;
+ with ainfo.fontdata^ do begin
+  bold1:= fs_bold in h.d.style;
+  italic1:= fs_italic in h.d.style;
+  if h.d.familyoptions = [] then begin
+   if h.d.pitchoptions = [] then begin
+    name1:= lowercase(trim(fontinfo[fn_family_name]));
+    if name1 = '*' then begin
+     name1:= '';
+    end;
+   end
+   else begin
+    if foo_fixed in h.d.pitchoptions then begin
+     kind:= 2;
+    end;
+   end;
+  end
+  else begin
+   if foo_roman in h.d.familyoptions then begin
+    kind:= 1;
+   end;
+  end;
+ end;
+ fam1:= matchwinfontfamily(name1);
+ if fam1 >= 0 then begin
+  filename:= pickwinfontfile(fam1,bold1,italic1);
+ end
+ else begin
+  if name1 <> '' then begin
+   if (pos('mono',name1) > 0) or (pos('courier',name1) > 0) or
+      (pos('consol',name1) > 0) or (pos('fixed',name1) > 0) then begin
+    kind:= 2;
+   end
+   else begin
+    if ((pos('serif',name1) > 0) and (pos('sans',name1) = 0)) or
+                                           (pos('times',name1) > 0) then begin
+     kind:= 1;
+    end;
+   end;
+   str1:= stringreplace(name1,' ','',[rfreplaceall]);
+   filename:= findwinfontfile(str1+'.ttf');  //font file name
+  end;
+ end;
+ if filename = '' then begin
+  for int1:= 0 to high(winfontchains[kind]) do begin
+   fam1:= winfontchains[kind][int1];
+   if fam1 < 0 then begin
+    break;
+   end;
+   filename:= pickwinfontfile(fam1,bold1,italic1);
+   if filename <> '' then begin
+    break;
+   end;
+  end;
+ end;
+ if filename = '' then begin
+  filename:= findanywinfontfile;
+ end;
+ result:= filename <> '';
+end;
+{$else}
 function getfcfontfile(const ainfo: getfontinfoty; out filename: string;
                             out index: integer; out height: integer): boolean;
 var
@@ -239,6 +467,7 @@ begin
  end;
  fcpatterndestroy(po1);
 end;
+{$endif}
 
 procedure x11initdefaultfont;
 var
