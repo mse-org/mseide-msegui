@@ -2654,6 +2654,15 @@ begin
  //Windows: SDL_RaiseWindow works also if the application is not the
  //foreground one, needed for modal message windows
  SDL_SetHint('SDL_FORCE_RAISEWINDOW', '1');
+ {$if defined(usesdl3) and defined(mswindows)}
+ //SDL3 on Windows is DPI aware and works in device pixels (pixel density 1),
+ //so the UI would be tiny on a scaled display. Like SDL2: let Windows scale
+ //the window. A value set by the user in the environment variable
+ //SDL_WINDOWS_DPI_AWARENESS (for example permonitorv2) is kept.
+ if getenvironmentvariable('SDL_WINDOWS_DPI_AWARENESS') = '' then begin
+  SDL_SetHint('SDL_WINDOWS_DPI_AWARENESS', 'unaware');
+ end;
+ {$endif}
  SDL_Init(SDL_INIT_EVERYTHING);
  SDL_CheckError('Init video');
  {$ifdef usesdl3}
