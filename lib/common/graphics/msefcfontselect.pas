@@ -245,6 +245,22 @@ const
  winfontchains: array[0..2] of array[0..5] of integer =
    ((0,1,2,3,4,10),(5,6,12,0,-1,-1),(7,8,9,11,0,-1));
 
+function winfontkind(const afamily: integer): integer;
+                 //fallback chain of a family: 0 = sans, 1 = serif, 2 = mono
+begin
+ case afamily of
+  5,6,12: begin
+   result:= 1;
+  end;
+  7,8,9,11: begin
+   result:= 2;
+  end;
+  else begin
+   result:= 0;
+  end;
+ end;
+end;
+
 var
  winfontdirs: array[0..1] of string;
  winfontdirsok: boolean;
@@ -391,6 +407,9 @@ begin
  fam1:= matchwinfontfamily(name1);
  if fam1 >= 0 then begin
   filename:= pickwinfontfile(fam1,bold1,italic1);
+  if filename = '' then begin
+   kind:= winfontkind(fam1);   //file not installed: stay in the same kind,
+  end;                         //a missing mono font must not become sans
  end
  else begin
   if name1 <> '' then begin

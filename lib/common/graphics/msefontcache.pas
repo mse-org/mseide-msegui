@@ -15,13 +15,14 @@ unit msefontcache;
 {$include ../kernel/sdl/msesdl.inc}
 interface
 uses
- msehash,msegraphics,mseguiglob;
+ msehash,msegraphics,mseguiglob,msegraphutils;
 
 type
  fontcachedataty = record
 //  h: fontcachehdataty;
   keyname: string;
   keyheight: integer;
+  keystyle: fontstylesty;   //[fs_bold,fs_italic], different face files
   refcount: integer;
 
   height: integer;
@@ -99,7 +100,8 @@ end;
 function tfontcache.checkkey(const akey; const aitem: phashdataty): boolean;
 begin
  with fontdataty(akey),pfontcachehashdataty(aitem)^.data do begin
-  result:= (h.name = keyname) and (h.d.height = keyheight);
+  result:= (h.name = keyname) and (h.d.height = keyheight) and
+                       ((h.d.style * [fs_bold,fs_italic]) = keystyle);
  end;
 end;
 
@@ -126,6 +128,7 @@ begin
     po1:= pfontcachehashdataty(internaladd(fontdata^));
     po1^.data.keyname:= fontdata^.h.name;
     po1^.data.keyheight:= fontdata^.h.d.height;
+    po1^.data.keystyle:= fontdata^.h.d.style * [fs_bold,fs_italic];
     po1^.data.font:= font;
     po1^.data.height:= h1;
     updatefontinfo(getdataoffs(@po1^.data),po1^.data);

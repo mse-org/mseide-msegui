@@ -1808,7 +1808,13 @@ procedure sdlwaitforevents;
          //like the X11 backend does around its poll().
 var
  locked: boolean;
+ n: integer;
 begin
+ if sdldebug then begin
+  writeln('WAIT enter thread=',ptruint(getcurrentthreadid));
+  flush(output);
+ end;
+ n:= 0;
  locked:= application.unlock();
  try
   while true do begin
@@ -1817,11 +1823,16 @@ begin
     break;
    end;
    sleep(4);                        //at most 4 ms input latency
+   inc(n);
   end;
  finally
   if locked then begin
    application.lock;
   end;
+ end;
+ if sdldebug then begin
+  writeln('WAIT leave after ',n*4,' ms');
+  flush(output);
  end;
 end;
 
@@ -1839,6 +1850,8 @@ var
  mx, my: integer;
  btn: mousebuttonty;
  hadevents: boolean;
+ textpo: pchar;
+ text1: msestring;
 begin
  result:= nil;
  hadevents:= gui_hasevent;      //callers like getevents only call when events
@@ -1927,10 +1940,23 @@ begin
      break;
     end;
     SDL_TEXTINPUT: begin
-     charbuffer:= charbuffer + pchar(e.text.text);
-     result:= tkeyevent.create(SDL_GetWindowFromID(e.text.window),false,
-                  key_none,key_none,shiftstate,charbuffer,e.text.timestamp*1000);
-     break;
+     //only the text of this event: no accumulation, otherwise key repeat
+     //or overlapping keys send old characters again
+     textpo:= pchar(e.text.text);
+     text1:= utf8tostring(textpo,length(textpo));  // UTF-8 -> UTF-16
+     if sdldebug then begin
+      write('TEXTINPUT n=',length(text1));
+      if length(text1) > 0 then begin
+       write(' c1=',ord(text1[1]));
+      end;
+      writeln;
+      flush(output);
+     end;
+     if text1 <> '' then begin
+      result:= tkeyevent.create(SDL_GetWindowFromID(e.text.window),false,
+                  key_none,key_none,shiftstate,text1,e.text.timestamp*1000);
+      break;
+     end;
     end;
     SDL_KEYDOWN : begin
      key1:= SDL_KeyCodeToKey(e.key.keysym.sym);
@@ -1938,16 +1964,24 @@ begin
      if key1 = key_escape then begin
       escapepressed:= true;
      end;
+     if sdldebug then begin
+      writeln('KEYDOWN key=',ord(key1));
+      flush(output);
+     end;
+     //the characters come with SDL_TEXTINPUT, not with the key event
      result:= tkeyevent.create(SDL_GetWindowFromID(e.key.window),false,
-       key1,key1,shiftstate,charbuffer,e.key.timestamp*1000);
+       key1,key1,shiftstate,'',e.key.timestamp*1000);
      break;
     end;
     SDL_KEYUP : begin
      key1:= SDL_KeyCodeToKey(e.key.keysym.sym);
      shiftstate:= SDL_GetShiftState(e.key);
+     if sdldebug then begin
+      writeln('KEYUP key=',ord(key1));
+      flush(output);
+     end;
      result:= tkeyevent.create(SDL_GetWindowFromID(e.key.window),true,
-       key1,key1,shiftstate,charbuffer,e.key.timestamp*1000);
-     charbuffer:= '';
+       key1,key1,shiftstate,'',e.key.timestamp*1000);
      break;
     end;
     SDL_MOUSEBUTTONDOWN: begin
@@ -2109,11 +2143,29 @@ end;
 function gui_postevent(event: tmseevent): guierrorty;
 var
  sdlevent: SDL_Event;
+ r: integer;
+ cn: string;
+ kind1: integer;
 begin
  result:= gue_postevent;
+ cn:= '';
+ kind1:= 0;
+ if sdldebug then begin
+  cn:= event.classname;        //read before the push, the event may be freed
+  kind1:= ord(event.kind);
+ end;
+ fillchar(sdlevent,sizeof(sdlevent),0);
  sdlevent.type_:= SDL_USEREVENT;
  sdlevent.user.data1:= pointer(event);
- if SDL_PushEvent(@sdlevent)>0 then result:= gue_ok;
+ r:= SDL_PushEvent(@sdlevent);
+ if r > 0 then begin
+  result:= gue_ok;
+ end;
+ if sdldebug then begin
+  writeln('POSTEVENT ',cn,' kind=',kind1,' thread=',
+                         ptruint(getcurrentthreadid),' r=',r);
+  flush(output);
+ end;
 end;
 
 function createapphandle(out id: winidty): guierrorty;
