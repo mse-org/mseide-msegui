@@ -1561,7 +1561,6 @@ begin
    findbm9.enabled:= true;
    print.enabled:= true;
    with sourcefo.activepage do begin
-    actionsmo.save.enabled:= modified;
     undo.enabled:= edit.canundo;
     redo.enabled:= edit.canredo;
     copy.enabled:= edit.hasselection;
@@ -1606,7 +1605,6 @@ begin
    findbm9.enabled:= false;
 
    print.enabled:= false;
-   save.enabled:= false;
    undo.enabled:= false;
    redo.enabled:= false;
    copy.enabled:= false;
@@ -1624,8 +1622,20 @@ begin
    replace.enabled:= false;
    copyword.enabled:= false;
   end;
+  //set once: setting save.enabled to false and then to true in the same
+  //update made the menu item flip-flop and repaint without end
   if (factivedesignmodule <> nil) then begin
    save.enabled:= factivedesignmodule^.modified;
+  end
+  else begin
+   if sourcefo.activepage <> nil then begin
+    save.enabled:= sourcefo.activepage.modified;
+   end
+   else begin
+    save.enabled:= false;
+   end;
+  end;
+  if (factivedesignmodule <> nil) then begin
    close.enabled:= true;
   end
   else begin
@@ -1637,6 +1647,7 @@ begin
                                                                fprojectloaded;
  end;
 end;
+
 
 function tmainfo.formmenuitemstart: integer;
 begin

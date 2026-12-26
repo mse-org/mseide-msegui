@@ -39,6 +39,7 @@ var
 fgrgb,bgrgb: rgbtriplety;
  fgraw: longword;
   currentrop: rasteropty;
+  ropgc: ptruint;           // gc handle currentrop was set for
 
 type
  shapety = (fs_copyarea,fs_rect,fs_ellipse,fs_arc,fs_polygon);
@@ -457,6 +458,7 @@ begin
   end;
  if gvm_rasterop in mask then begin
    currentrop:= rasterop;
+   ropgc:= handle;
    if sdldebug then begin
     writeln('ROP ',ord(rasterop));
    end;
@@ -1033,14 +1035,23 @@ var
  rect1,rect2: SDL_Rect;
  buf: array of longword;
  xx,yy,x0,y0,x1,y1,w,h,outw,outh,sc: integer;
- p: longword;
+ p,xormask: longword;
 begin
  with drawinfo do begin
   sc:= gcscale(gc.handle);
 
-  if (currentrop = rop_xor) and (df_brush in gc.drawingflags) then begin
-   // dotted xor frame (focus rectangle): invert every second logical pixel
+  if (currentrop = rop_xor) and (ropgc = gc.handle) then begin
+   // xor rectangle. With a brush: dotted frame (focus rectangle), every
+   // second logical pixel is inverted. Without a brush: all pixels are
+   // xored with the foreground color (frames of the form designer).
    // x0.. are logical pixels, the buffer holds device pixels
+   if df_brush in gc.drawingflags then begin
+    xormask:= $00FFFFFF;
+   end
+   else begin
+    xormask:= (longword(fgrgb.red) shl 16) or (longword(fgrgb.green) shl 8) or
+                                                       longword(fgrgb.blue);
+   end;
    outw:= 0;
    outh:= 0;
    SDL_GetRendererOutputSize(gc.handle,@outw,@outh);
@@ -1073,8 +1084,9 @@ begin
     SDL_RenderReadPixels(gc.handle,@rect1,$16362004,@buf[0],rect1.w*4);
     for yy:= 0 to h-1 do begin
      for xx:= 0 to w-1 do begin
-      if ((x0+xx+y0+yy) and 1) = 0 then begin
-       p:= buf[yy*sc*rect1.w+xx*sc] xor $00FFFFFF;
+      if (not (df_brush in gc.drawingflags)) or
+                              (((x0+xx+y0+yy) and 1) = 0) then begin
+       p:= buf[yy*sc*rect1.w+xx*sc] xor xormask;
        SDL_SetRenderDrawColor(gc.handle,(p shr 16) and $FF,(p shr 8) and $FF,
                                                            p and $FF,255);
        if sc = 1 then begin
@@ -1092,6 +1104,12 @@ begin
     end;
    end;
    SDL_CheckError('fillrect xor');
+   if not (df_brush in gc.drawingflags) and
+        not (df_canvasispixmap in gc.drawingflags) then begin
+    //xor frames of the form designer are drawn outside of paint cycles
+    //and must be shown at once
+    gdi_endpaint(drawinfo);
+   end;
    exit;
   end;
 

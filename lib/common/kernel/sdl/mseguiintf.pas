@@ -448,6 +448,57 @@ begin
  result:= iswindowvisible(id);
 end;
 
+var
+ hintwindows: array of winidty;   //wo_popup windows (hints, menus)
+
+procedure addhintwindow(const id: winidty);
+begin
+ setlength(hintwindows,length(hintwindows)+1);
+ hintwindows[high(hintwindows)]:= id;
+end;
+
+function ishintwindow(const id: winidty): boolean;
+var
+ i: integer;
+begin
+ result:= false;
+ for i:= 0 to high(hintwindows) do begin
+  if hintwindows[i] = id then begin
+   result:= true;
+   break;
+  end;
+ end;
+end;
+
+procedure delhintwindow(const id: winidty);
+var
+ i: integer;
+begin
+ for i:= high(hintwindows) downto 0 do begin
+  if hintwindows[i] = id then begin
+   hintwindows[i]:= hintwindows[high(hintwindows)];
+   setlength(hintwindows,high(hintwindows));
+  end;
+ end;
+end;
+
+procedure sdlshowwindow(const id: winidty);
+begin
+{$if defined(usesdl2) and defined(mswindows)}
+ if ishintwindow(id) then begin
+  //SDL2 on Windows ignores SDL_WINDOW_TOOLTIP and activates a window when it
+  //is shown. The hint took the focus from the main window, MSEgui saw
+  //leave window and closed the hint again at once (flash). The hint is
+  //only set while the hint window is shown.
+  SDL_SetHint('SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN','1');
+  SDL_ShowWindow(id);
+  SDL_SetHint('SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN','0');
+  exit;
+ end;
+{$endif}
+ SDL_ShowWindow(id);
+end;
+
 function gui_setwindowstate(id: winidty; size: windowsizety;
                             visible: boolean): guierrorty;
 var
@@ -461,7 +512,7 @@ begin
    // windows are created hidden: show only the ones that must be visible
    if visible and (((flags and SDL_WINDOW_SHOWN) = 0) or
         ((flags and (SDL_WINDOW_MINIMIZED or SDL_WINDOW_MAXIMIZED)) <> 0)) then begin
-    SDL_ShowWindow(id);
+    sdlshowwindow(id);
    end;
   end;
   wsi_minimized: SDL_MinimizeWindow(id);
@@ -583,7 +634,10 @@ begin
 end;
 function gui_grabpointer(id: winidty): guierrorty;
 begin
- //writeln('GRAB');
+ if sdldebug then begin
+  writeln('GRAB win=',ptruint(id));
+  flush(output);
+ end;
  SDL_CaptureMouse(1);       // keep receiving mouse events outside the window
  SDL_ClearError;            // not every platform supports it, ignore the error
  result:= gue_ok;
@@ -591,7 +645,10 @@ end;
 
 function gui_ungrabpointer: guierrorty;
 begin
- //writeln('UNGRAB');
+ if sdldebug then begin
+  writeln('UNGRAB');
+  flush(output);
+ end;
  SDL_CaptureMouse(0);
  SDL_ClearError;
  result:= gue_ok;
@@ -1021,6 +1078,7 @@ end;
 procedure windowdestroyed(id: winidty);
 begin
  delwinpos(id);
+ delhintwindow(id);
  if mousewindow = id then begin
   mousewindow:= 0;
  end;
@@ -1351,14 +1409,16 @@ begin
   writeln('SHOWWINDOW before id=',ptruint(id));
   flush(output);
  end;
- SDL_ShowWindow(id);
+ sdlshowwindow(id);
 {$ifdef mswindows}
  //raise the window it has just shown: a new modal message window must come
  //to the front. Not done in gui_setwindowfocus/gui_setappfocus: those are
  //called for the main window when a popup menu opens and a raise there
  //activates the main window, the menu loses the focus and closes.
- //Other platforms did not need this.
- SDL_RaiseWindow(id);
+ //Other platforms did not need this. Hint windows must not be raised either.
+ if not ishintwindow(id) then begin
+  SDL_RaiseWindow(id);
+ end;
 {$endif}
  if sdldebug then begin
   writeln('SHOWWINDOW after id=',ptruint(id));
@@ -1800,6 +1860,11 @@ end;
 var
  getevcount: integer;
 
+var
+ lastmotionwin: winidty;
+ lastmotionpos: pointty;
+ lastmotionbuttons: integer;
+
 function gui_getevent_raw: tmseevent; forward;
 procedure sdlwaitforevents;
          //MSEgui expects gui_getevent to block until an event arrives. Without
@@ -1845,7 +1910,7 @@ var
  shiftstate1: shiftstatesty;
  release1: boolean;
  mousewheel1: mousewheelty;
- pt1: pointty;
+ pt1,pt2: pointty;
  buttons: integer;
  mx, my: integer;
  btn: mousebuttonty;
@@ -1985,6 +2050,7 @@ begin
      break;
     end;
     SDL_MOUSEBUTTONDOWN: begin
+     lastmotionwin:= 0;               //a button change ends the duplicate check
      // real button mask from SDL, the e.button record has wrong fields
      buttons:= SDL_GetMouseState(@mx, @my);
      if (buttons and 1) <> 0 then begin
@@ -2012,7 +2078,30 @@ begin
 
      pt1.x:= mx;
      pt1.y:= my;
+{$ifdef mswindows}
+     // SDL_GetMouseState is relative to the SDL mouse focus window, which can
+     // differ from the window of the event (popup menus, after a mouse
+     // capture). Use the screen position instead.
+     if winid <> 0 then begin
+      pt2:= gui_getpointerpos;
+      subpoint1(pt2,getclientrect(winid).pos);
+      if (pt2.x <> pt1.x) or (pt2.y <> pt1.y) then begin
+       if sdldebug then begin
+        writeln('MOUSEPOS fix win=',ptruint(winid),' state=',pt1.x,',',pt1.y,
+                                        ' screen=',pt2.x,',',pt2.y);
+       end;
+       pt1:= pt2;
+      end;
+     end;
+{$endif}
 
+     if sdldebug then begin
+      writeln('BUTTONDOWN win=',ptruint(winid),' pos=',pt1.x,',',pt1.y,
+              ' btn=',ord(btn),' shiftstate=$',
+              inttohex(longword(shiftstate1),8),' keyshift=$',
+              inttohex(longword(shiftstate),8));
+      flush(output);
+     end;
        result:= tmouseevent.create(winid,release1,
       btn,mw_none,
       pt1,shiftstate1, e.button.timestamp*1000);
@@ -2039,15 +2128,54 @@ begin
 
      pt1.x:= mx;
      pt1.y:= my;
+{$ifdef mswindows}
+     // SDL_GetMouseState is relative to the SDL mouse focus window, which can
+     // differ from the window of the event (popup menus, after a mouse
+     // capture). Use the screen position instead.
+     if winid <> 0 then begin
+      pt2:= gui_getpointerpos;
+      subpoint1(pt2,getclientrect(winid).pos);
+      if (pt2.x <> pt1.x) or (pt2.y <> pt1.y) then begin
+       if sdldebug then begin
+        writeln('MOUSEPOS fix win=',ptruint(winid),' state=',pt1.x,',',pt1.y,
+                                        ' screen=',pt2.x,',',pt2.y);
+       end;
+       pt1:= pt2;
+      end;
+     end;
+{$endif}
 
-     result:= tmouseevent.create(winid,release1,
-      mb_none,mw_none,
-      pt1,shiftstate1, e.motion.timestamp*1000);
+     if (winid = lastmotionwin) and (pt1.x = lastmotionpos.x) and
+        (pt1.y = lastmotionpos.y) and (buttons = lastmotionbuttons) then begin
+      //Same window, position and buttons as the last motion event: a
+      //synthetic WM_MOUSEMOVE from the system (a repaint or window change
+      //under a stationary pointer). Passing it on makes a popup menu update
+      //its item state, repaint, and so provoke the next one (endless flash).
+      if sdldebug then begin
+       writeln('MOTION duplicate skipped win=',ptruint(winid),' pos=',
+                                                       pt1.x,',',pt1.y);
+       flush(output);
+      end;
+     end
+     else begin
+      lastmotionwin:= winid;
+      lastmotionpos:= pt1;
+      lastmotionbuttons:= buttons;
+      result:= tmouseevent.create(winid,release1,
+       mb_none,mw_none,
+       pt1,shiftstate1, e.motion.timestamp*1000);
 
-    // if buttons <> 0 then writeln('MOVE ',pt1.x,',',pt1.y,' mask=',buttons);
-     break;
+      if sdldebug then begin
+       writeln('MOTION win=',ptruint(winid),' pos=',pt1.x,',',pt1.y,
+               ' buttons=',buttons,' shiftstate=$',
+               inttohex(longword(shiftstate1),8));
+       flush(output);
+      end;
+      break;
+     end;
     end;
     SDL_MOUSEBUTTONUP: begin
+     lastmotionwin:= 0;               //a button change ends the duplicate check
      // the mask is already 0 on release: use the button remembered on press
      buttons:= SDL_GetMouseState(@mx, @my);
      shiftstate1:= sdlmousetoshiftstate(buttons);
@@ -2071,6 +2199,11 @@ begin
       else btn:= mb_left;
      end;
 
+    if sdldebug then begin
+     writeln('BUTTONUP win=',ptruint(winid),' pos=',pt1.x,',',pt1.y,
+             ' btn=',ord(btn),' shiftstate=$',inttohex(longword(shiftstate1),8));
+     flush(output);
+    end;
     result:= tmouseevent.create(winid,release1,
       btn,mw_none,
       pt1,shiftstate1, e.button.timestamp*1000);
@@ -2201,8 +2334,30 @@ begin
 end;
 
 function gui_windowatpos(const pos: pointty): winidty;
+              //pos = screen coordinates, result = 0 if no window of the
+              //application is there. SDL has no "window at point" function:
+              //the application windows are tested, newest first
+var
+ i: integer;
+ id1: winidty;
+ rect1: rectty;
 begin
- //result:= windowfrompoint(tpoint(pos));
+ result:= 0;
+ for i:= application.windowcount - 1 downto 0 do begin
+  id1:= application.windows[i].winid;
+  if (id1 <> 0) and windowvisible(id1) and
+                           (gui_getwindowsize(id1) <> wsi_minimized) then begin
+   gui_getwindowrect(id1,rect1);
+   if pointinrect(pos,rect1) then begin
+    result:= id1;
+    break;
+   end;
+  end;
+ end;
+ if sdldebug then begin
+  writeln('WINDOWATPOS pos=',pos.x,',',pos.y,' result=',ptruint(result));
+  flush(output);
+ end;
 end;
 
 function gui_setsizeconstraints(id: winidty; const min,max: sizety): guierrorty;
@@ -2365,9 +2520,12 @@ begin
 {$endif}
 
   if id = 0 then begin
-   // small hint windows must not take the focus (X11 only)
-   if (wo_popup in options) and (drv = 'x11') and
-                         (rect1.cx <= 100) and (rect1.cy <= 100) then begin
+   // small hint windows must not take the focus: X11, and Windows where the
+   // hint was activated, the main window lost the focus (FOCUS_LOST ->
+   // leave window) and MSEgui closed the hint again at once (a flash)
+   if ((wo_popup in options) and (drv = 'x11') and
+                         (rect1.cx <= 100) and (rect1.cy <= 100)) or
+      ((wo_popup in options) and (drv = 'windows')) then begin
 {$ifdef usesdl3}
     // SDL3: the shim strips SDL_WINDOW_TOOLTIP, so ask for a window that
     // never takes the focus: NOT_FOCUSABLE $80000000 + ALWAYS_ON_TOP $00010000
@@ -2401,6 +2559,9 @@ begin
   end;
 
   result:= SDL_CheckError('createwindow');
+  if (id <> 0) and (wo_popup in options) then begin
+   addhintwindow(id);
+  end;
   if waylandsdl2 and (id <> 0) and not realpopup then begin
    setwinpos(id,rect1.x,rect1.y,0);       //SDL2 can not tell the position
   end;
@@ -2716,6 +2877,11 @@ begin
  //Windows: SDL_RaiseWindow works also if the application is not the
  //foreground one, needed for modal message windows
  SDL_SetHint('SDL_FORCE_RAISEWINDOW', '1');
+ //Windows: the click that gives an inactive window the focus is swallowed by
+ //SDL by default. MSEgui has several windows (palette, designer forms,
+ //menus) and the first click on another window must reach the widget, for
+ //example the click on a form after a palette button was selected.
+ SDL_SetHint('SDL_MOUSE_FOCUS_CLICKTHROUGH', '1');
  {$if defined(usesdl3) and defined(mswindows)}
  //SDL3 on Windows is DPI aware and works in device pixels (pixel density 1),
  //so the UI would be tiny on a scaled display. Like SDL2: let Windows scale
