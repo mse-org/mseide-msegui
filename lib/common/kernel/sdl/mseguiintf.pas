@@ -1352,11 +1352,14 @@ begin
   flush(output);
  end;
  SDL_ShowWindow(id);
+{$ifdef mswindows}
  //raise the window it has just shown: a new modal message window must come
  //to the front. Not done in gui_setwindowfocus/gui_setappfocus: those are
  //called for the main window when a popup menu opens and a raise there
  //activates the main window, the menu loses the focus and closes.
+ //Other platforms did not need this.
  SDL_RaiseWindow(id);
+{$endif}
  if sdldebug then begin
   writeln('SHOWWINDOW after id=',ptruint(id));
   flush(output);
