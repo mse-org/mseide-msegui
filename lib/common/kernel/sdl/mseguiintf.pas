@@ -860,16 +860,16 @@ function gui_setwindowfocus(id: winidty): guierrorty;
 begin
  result:= gue_windowfocus;
  SDL_ShowWindow(id);
- SDL_RaiseWindow(id);       //bring to front and ask for the input focus,
-                            //a modal window must not stay hidden
  result:= SDL_CheckError('setwindowfocus');
+
 end;
+
+
 
 function gui_setappfocus(id: winidty): guierrorty;
 begin
  result:= gue_windowfocus;
  SDL_ShowWindow(id);
- SDL_RaiseWindow(id);
  result:= SDL_CheckError('setappfocus');
 end;
 
@@ -1352,7 +1352,11 @@ begin
   flush(output);
  end;
  SDL_ShowWindow(id);
- SDL_RaiseWindow(id);       //a window shown later must not stay behind
+ //raise the window it has just shown: a new modal message window must come
+ //to the front. Not done in gui_setwindowfocus/gui_setappfocus: those are
+ //called for the main window when a popup menu opens and a raise there
+ //activates the main window, the menu loses the focus and closes.
+ SDL_RaiseWindow(id);
  if sdldebug then begin
   writeln('SHOWWINDOW after id=',ptruint(id));
   flush(output);
@@ -1847,6 +1851,10 @@ begin
     end;
     SDL_WINDOWEVENT : begin
      winid:= SDL_GetWindowFromID(e.window.window);
+          if sdldebug then begin
+      writeln('WINEVENT win=',ptruint(winid),' ev=',e.window.event);
+      flush(output);
+     end;
        if (e.window.event = SDL_WINDOWEVENT_ENTER) or
                      (e.window.event = SDL_WINDOWEVENT_FOCUS_GAINED) then begin
       if (winid = applicationwindow) and (lastfocuswindow <> 0) then begin
@@ -2180,8 +2188,7 @@ begin
 {$else}
   windowstyleex:= SDL_WINDOW_HIDDEN;  //shown by gui_showwindow
 {$endif}
-  if (options * noframewindowtypes <> []) or
-    (wo_message in options) then begin
+   if options * noframewindowtypes <> [] then begin
    windowstyleex:= windowstyleex or SDL_WINDOW_BORDERLESS;
   end else begin
    windowstyleex:= windowstyleex or SDL_WINDOW_RESIZABLE;

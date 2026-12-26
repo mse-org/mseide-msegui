@@ -20,6 +20,12 @@ uses
  {$ifdef unix}cthreads,cwstring,mselibc,msectypes,baseunix,{$endif}msestream,
  classes;
  
+{$ifdef unix}
+var
+ //set by msesetlocale, the same variable as in kernel/linux/msesysintf.pas
+ filenameutfoptions: utfoptionsty;
+{$endif}
+
 {$include ..\msesysintf.inc}
 {$ifdef windows}
  {$include msesysintfhwin32.inc}

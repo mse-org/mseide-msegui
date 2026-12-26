@@ -1423,18 +1423,20 @@ begin
  end;
 end;
 
+
+
 procedure gdi_copyarea(var drawinfo: drawinfoty);
 var
- rect1,rect2: SDL_rect;
+ rect1,rect2,rect3: SDL_rect;
  atexture: SDL_Texture;
- asurface,msurface,dsurface: PSDL_Surface;
- sp,mp,dp,dsp: CSDL_Surface;
- p,pm,pd: PLongword;
+ asurface,msurface,dsurface,xsurface: PSDL_Surface;
+ sp,mp,dp,dsp,xp: CSDL_Surface;
+ p,pm,pd,pn: PLongword;
  x,y: integer;
  mono,destmono,usekey: boolean;
- fgpix,bgpix,keycolor,alpha: longword;
+ fgpix,bgpix,keycolor,alpha,srcpix: longword;
  rgbcolor1,rgbcolor2: rgbtriplety;
- sc: integer;
+ sc,sc1: integer;
  samesize: boolean;
 begin
  sc:= gcscale(drawinfo.gc.handle);
@@ -1468,12 +1470,40 @@ begin
   end;
 
   if not (df_canvasispixmap in tcanvas1(source).fdrawinfo.gc.drawingflags) then begin
-   if (df_canvasispixmap in drawinfo.gc.drawingflags) and
-         (gcscale(tcanvas1(source).fdrawinfo.gc.handle) = 1) then begin
-    dsp:= CSDL_Surface(ptruint(drawinfo.paintdevice));
-    SDL_RenderReadPixels(tcanvas1(source).fdrawinfo.gc.handle,@rect1,$16362004,
-         pointer(ptruint(dsp^.pixels) + ptruint(rect2.y*dsp^.pitch + rect2.x*4)),
-         dsp^.pitch);
+   //source is a window: only used to save the background of the caret
+   if (df_canvasispixmap in drawinfo.gc.drawingflags) then begin
+    sc1:= gcscale(tcanvas1(source).fdrawinfo.gc.handle);
+    if sc1 = 1 then begin
+     dsp:= CSDL_Surface(ptruint(drawinfo.paintdevice));
+     SDL_RenderReadPixels(tcanvas1(source).fdrawinfo.gc.handle,@rect1,$16362004,
+          pointer(ptruint(dsp^.pixels) + ptruint(rect2.y*dsp^.pitch + rect2.x*4)),
+          dsp^.pitch);
+    end
+    else begin
+     if (sc1 > 1) and (rect1.w > 0) and (rect1.h > 0) then begin
+      //HiDPI: the window is in device pixels, the pixmap in logical ones
+      rect3.x:= rect1.x * sc1;
+      rect3.y:= rect1.y * sc1;
+      rect3.w:= rect1.w * sc1;
+      rect3.h:= rect1.h * sc1;
+      dsurface:= SDL_CreateRGBSurface(0,rect3.w,rect3.h,32,
+                        $00FF0000,$0000FF00,$000000FF,$FF000000);
+      dp:= CSDL_Surface(ptruint(dsurface));
+      SDL_RenderReadPixels(tcanvas1(source).fdrawinfo.gc.handle,@rect3,
+                                    $16362004,dp^.pixels,dp^.pitch);
+      dsp:= CSDL_Surface(ptruint(drawinfo.paintdevice));
+      for y:= 0 to rect1.h-1 do begin
+       p:= PLongword(ptruint(dsp^.pixels) +
+                     ptruint((rect2.y+y)*dsp^.pitch + rect2.x*4));
+       for x:= 0 to rect1.w-1 do begin
+        p^:= PLongword(ptruint(dp^.pixels) +
+                  ptruint((y*sc1)*dp^.pitch + (x*sc1)*4))^;
+        inc(p);
+       end;
+      end;
+      SDL_FreeSurface(dsurface);
+     end;
+    end;
    end;
    exit;
   end;
@@ -1601,6 +1631,39 @@ begin
     end;
    end;
    SDL_FreeSurface(dsurface);
+  end
+  else begin
+   if (sc > 1) and (drawinfo.copyarea.copymode = rop_xor) and
+               (rect1.w = rect2.w) and (rect1.h = rect2.h) then begin
+    //HiDPI: XOR at device resolution, the source pixels are repeated sc times
+    rect3.x:= rect2.x * sc;
+    rect3.y:= rect2.y * sc;
+    rect3.w:= rect2.w * sc;
+    rect3.h:= rect2.h * sc;
+    dsurface:= SDL_CreateRGBSurface(0,rect3.w,rect3.h,32,
+                        $00FF0000,$0000FF00,$000000FF,$FF000000);
+    dp:= CSDL_Surface(ptruint(dsurface));
+    SDL_RenderReadPixels(drawinfo.gc.handle,@rect3,$16362004,dp^.pixels,
+                                                                   dp^.pitch);
+    xsurface:= SDL_CreateRGBSurface(0,rect3.w,rect3.h,32,
+                        $00FF0000,$0000FF00,$000000FF,$FF000000);
+    xp:= CSDL_Surface(ptruint(xsurface));
+    for y:= 0 to rect3.h-1 do begin
+     pd:= PLongword(ptruint(dp^.pixels) + ptruint(y*dp^.pitch));
+     pn:= PLongword(ptruint(xp^.pixels) + ptruint(y*xp^.pitch));
+     for x:= 0 to rect3.w-1 do begin
+      srcpix:= PLongword(ptruint(sp^.pixels) +
+                   ptruint((y div sc)*sp^.pitch + (x div sc)*4))^;
+      pn^:= ((srcpix xor pd^) and $00FFFFFF) or $FF000000;
+      inc(pd);
+      inc(pn);
+     end;
+    end;
+    SDL_FreeSurface(dsurface);
+    SDL_FreeSurface(asurface);
+    asurface:= xsurface;                //device sized, copied 1:1 below
+    sp:= xp;
+   end;
   end;
 
   samesize:= (rect1.w = rect2.w) and (rect1.h = rect2.h);
@@ -1619,15 +1682,19 @@ begin
    end;
 {$endif}
    SDL_RenderCopy(drawinfo.gc.handle, atexture, nil, @rect2);
-   if (rect2.w <= 2) and
+   if (rect2.w <= 2*sc) and (rect2.h > 8*sc) and
         not (df_canvasispixmap in drawinfo.gc.drawingflags) then begin
-    SDL_RenderPresent(drawinfo.gc.handle);
+    //thin and tall copy to a window outside of a paint cycle: the text caret.
+    //The back buffer must be copied to the window, SDL_RenderPresent of the
+    //back buffer renderer does not show anything.
+    gdi_endpaint(drawinfo);
    end;
   end;
   SDL_DestroyTexture(atexture);
   SDL_FreeSurface(asurface);
  end;
 end;
+
 
 
 procedure gdi_getimage(var drawinfo: drawinfoty); //gdifunc
