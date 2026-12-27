@@ -1010,28 +1010,78 @@ const
       $ff,$ff,$ff,$ff
    );
 
+const
+ {$ifdef mswindows}
+ {$ifdef usesdl3}
+ sdlcursorlib = 'SDL3.dll';
+ {$else}
+ sdlcursorlib = 'SDL2.dll';
+ {$endif}
+ {$else}
+ {$ifdef darwin}
+ {$ifdef usesdl3}
+ sdlcursorlib = 'libSDL3.dylib';
+ {$else}
+ sdlcursorlib = 'libSDL2.dylib';
+ {$endif}
+ {$else}
+ {$ifdef usesdl3}
+ sdlcursorlib = 'libSDL3.so';
+ {$else}
+ sdlcursorlib = 'libSDL2.so';
+ {$endif}
+ {$endif}
+ {$endif}
+
+//the first 12 system cursor ids are the same in SDL2 and SDL3:
+// 0 arrow, 1 ibeam/text, 2 wait, 3 crosshair, 4 progress, 5 size nw-se,
+// 6 size ne-sw, 7 size we, 8 size ns, 9 size all/move, 10 not allowed, 11 hand
+function SDL_CreateSystemCursor(id: longint): SDL_Cursor; cdecl;
+                                      external sdlcursorlib;
+
+var
+ sdlcursors: array[cursorshapety] of SDL_Cursor; //0 = not created yet
+
 function gui_setcursorshape(winid: winidty; shape: cursorshapety): guierrorty;
 var
  cursor: SDL_Cursor;
+ id: longint;
+ blank: array[0..127] of byte; //32*32 bits
 begin
- {case shape of
-  cr_none: begin
-   cursor:= 0;
+ if (shape = cr_default) or (shape = cr_parent) then begin
+  shape:= cr_arrow;
+ end;
+ cursor:= sdlcursors[shape];
+ if cursor = 0 then begin
+  case shape of
+   cr_cross: id:= 3;
+   cr_wait: id:= 2;
+   cr_ibeam: id:= 1;
+   cr_sizever,cr_splitv: id:= 8;
+   cr_sizehor,cr_splith: id:= 7;
+   cr_sizebdiag,cr_bottomleftcorner,cr_toprightcorner: id:= 6;
+   cr_sizefdiag,cr_topleftcorner,cr_bottomrightcorner: id:= 5;
+   cr_sizeall: id:= 9;
+   cr_pointinghand,cr_drag: id:= 11;
+   cr_forbidden: id:= 10;
+   else id:= 0;
   end;
-  cr_drag: begin
-   if cursors[cr_drag] = 0 then begin
-    cursors[cr_drag]:= createcursor(hinstance,0,0,curwidth,curheight,
-                          @curdragand,@curdragxor);
-   end;
-   cursor:= cursors[cr_drag];
-  end;
+  if shape = cr_none then begin
+   fillchar(blank,sizeof(blank),0);
+   cursor:= SDL_CreateCursor(pbyte(@blank),pbyte(@blank),32,32,0,0);
+  end
   else begin
-   cursor:= windows.LoadCursor(0,standardcursors[shape]);
+   cursor:= SDL_CreateSystemCursor(id);
   end;
- end;}
- //cursor:= SDL_CreateCursor(curdragand,curdragxor,32,32,0,0);
- //SDL_SetCursor(cursor);
- //mousecursor:= cursor;
+  sdlcursors[shape]:= cursor;
+  if sdldebug then begin
+   writeln('CURSOR created shape=',ord(shape),' id=',id,' cursor=',cursor);
+   flush(output);
+  end;
+ end;
+ if cursor <> 0 then begin
+  SDL_SetCursor(cursor);
+ end;
  result:= SDL_CheckError('setcursorshape');
 end;
 
