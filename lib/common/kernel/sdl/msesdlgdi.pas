@@ -82,7 +82,6 @@ type
 
 var
  ffontcache: tsdlftfontcache;
- currentfont: fontty;      // set in gdi_changegc
 
 type
  backbufty = record
@@ -502,7 +501,9 @@ begin
    SDL_CheckError('SDL_RenderSetClipRect');
   end;
   if gvm_font in mask then begin
-   currentfont:= font;
+   //the font belongs to the gc, a global variable would be overwritten by
+   //other gcs (measuring gc, other windows) and text drawn in a wrong style
+   platformdata[0]:= pointer(ptruint(font));
   end;
  end;
 end;
@@ -1229,8 +1230,8 @@ begin
   end;
  end;
 {$else}
- if currentfont <> 0 then begin
-  fontcache.drawstring16(drawinfo,currentfont);
+ if drawinfo.gc.platformdata[0] <> nil then begin
+  fontcache.drawstring16(drawinfo,fontty(ptruint(drawinfo.gc.platformdata[0])));
  end;
 {$endif}
  SDL_CheckError('drawstring16');
