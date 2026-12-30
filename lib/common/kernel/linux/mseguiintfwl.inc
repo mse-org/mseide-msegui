@@ -1245,13 +1245,112 @@ begin
  result:= 0;
 end;
 
-function gui_setapplicationicon(const icon,mask: pixmapty): guierrorty;
+function iconpixels(const icon,mask: pixmapty; out pix: ticonpix;
+                                             out w,h: integer): boolean;
+                //icon and mask pixmaps -> ARGB pixels, mask set = opaque
+var
+ si,sm: psoftsurfacety;
+ x,y,mw,mh: integer;
+ ps,pm: plongword;
+ anyalpha: boolean;
 begin
+ result:= false;
+ pix:= nil;
+ w:= 0;
+ h:= 0;
+ si:= psoftsurfacety(ptruint(icon));
+ if (icon = 0) or not softvalid(si) or (si^.pixels = nil) or
+                           (si^.width <= 0) or (si^.height <= 0) then begin
+  exit;
+ end;
+ w:= si^.width;
+ h:= si^.height;
+ setlength(pix,w*h);
+ anyalpha:= false;
+ for y:= 0 to h-1 do begin
+  ps:= plongword(ptruint(si^.pixels) + ptruint(y*si^.pitch));
+  for x:= 0 to w-1 do begin
+   if (ps^ shr 24) <> 0 then begin
+    anyalpha:= true;
+   end;
+   pix[y*w+x]:= ps^;
+   inc(ps);
+  end;
+ end;
+ sm:= nil;
+ if mask <> 0 then begin
+  sm:= psoftsurfacety(ptruint(mask));
+  if not softvalid(sm) or (sm^.pixels = nil) then begin
+   sm:= nil;
+  end;
+ end;
+ if sm <> nil then begin
+  mw:= w;
+  if sm^.width < mw then begin
+   mw:= sm^.width;
+  end;
+  mh:= h;
+  if sm^.height < mh then begin
+   mh:= sm^.height;
+  end;
+  for y:= 0 to mh-1 do begin
+   pm:= plongword(ptruint(sm^.pixels) + ptruint(y*sm^.pitch));
+   for x:= 0 to mw-1 do begin
+    if (pm^ and $00ffffff) <> 0 then begin
+     pix[y*w+x]:= pix[y*w+x] or $ff000000;       //mask set: opaque
+    end
+    else begin
+     pix[y*w+x]:= pix[y*w+x] and $00ffffff;      //mask clear: transparent
+    end;
+    inc(pm);
+   end;
+  end;
+ end
+ else begin
+  if not anyalpha then begin                     //rgb only: opaque
+   for x:= 0 to w*h-1 do begin
+    pix[x]:= pix[x] or $ff000000;
+   end;
+  end;
+ end;
+ result:= true;
+end;
+
+procedure setwinicon(const win: twlwindow; const icon,mask: pixmapty);
+var
+ pix: ticonpix;
+ w,h: integer;
+begin
+ if iconpixels(icon,mask,pix,w,h) then begin
+  wlc_seticon(win,@pix[0],w,h);
+ end
+ else begin
+  wlc_seticon(win,nil,0,0);          //no icon: the application icon is used
+ end;
+end;
+
+function gui_setapplicationicon(const icon,mask: pixmapty): guierrorty;
+var
+ pix: ticonpix;
+ w,h: integer;
+begin
+ if iconpixels(icon,mask,pix,w,h) then begin
+  wlc_setappicon(@pix[0],w,h);
+ end
+ else begin
+  wlc_setappicon(nil,0,0);
+ end;
  result:= gue_ok;
 end;
 
 function gui_setwindowicon(id: winidty; const icon,mask: pixmapty): guierrorty;
+var
+ win: twlwindow;
 begin
+ win:= findwin(id);
+ if win <> nil then begin
+  setwinicon(win,icon,mask);
+ end;
  result:= gue_ok;
 end;
 
@@ -2339,6 +2438,15 @@ begin
   end;
   setlength(wins,length(wins)+1);
   wins[high(wins)]:= win;
+  if akind = wlk_toplevel then begin
+   if application.applicationname <> '' then begin
+    win.appid:= stringtoutf8ansi(application.applicationname);
+                       //app_id: the compositor looks for <app_id>.desktop
+   end;
+   if icon <> 0 then begin
+    setwinicon(win,icon,iconmask);
+   end;
+  end;
   id:= winid(win);
   result:= gue_ok;
  end;

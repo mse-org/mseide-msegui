@@ -28,7 +28,7 @@ interface
 uses
  ctypes,BaseUnix,sysutils,msesoftsurface,waylandbase,waylandcore,
  waylandxdgshell,waylandviewporter,waylandfractionalscale,waylandxdgoutput,
- waylandxdgactivation,waylandxdgtopleveltag,xkbcommon;
+ waylandxdgactivation,waylandxdgtopleveltag,waylandxdgtoplevelicon,xkbcommon;
 
 type
  twlwindowkind = (wlk_toplevel,wlk_popup,wlk_tooltip);
@@ -41,6 +41,7 @@ type
  twlmods = set of twlmod;
 
  twlwindow = class;
+ ticonpix = array of cuint32;   //square icon, ARGB, not premultiplied
 
  twlbuffer = record
   buffer: pointer;
@@ -91,6 +92,12 @@ type
    fracpref: integer;           //preferred_scale of the compositor, 0 = none
    viewport,fracobj: pointer;   //wp_viewport, wp_fractional_scale_v1
    vpdest: boolean;             //viewport destination is set
+   iconpix: ticonpix;           //own icon, square
+   iconsize: integer;           //edge length of iconpix, 0 = no own icon
+   iconobj,iconbuf: pointer;    //xdg_toplevel_icon_v1, wl_buffer
+   iconmem: pointer;            //shm mapping of the wl_buffer
+   iconmemsize: integer;
+   iconsurf: psoftsurfacety;    //icon for the title bar, built when needed
    destructor destroy; override;
    
   end;
@@ -169,6 +176,14 @@ procedure wlc_hide(const win: twlwindow);
 procedure wlc_setsize(const win: twlwindow; const w,h: integer);
 procedure wlc_settitle(const win: twlwindow; const atitle: string);
 procedure wlc_settag(const win: twlwindow; const atag: string);
+procedure wlc_seticon(const win: twlwindow; const pixels: pcuint32;
+                                                     const w,h: integer);
+                //window icon, pixels = w*h cuint32 ARGB (not premultiplied),
+                //pixels = nil or w,h <= 0 removes the icon of the window.
+                //Needs xdg_toplevel_icon_v1 in the compositor, without it the
+                //icon of the .desktop file of the application is used.
+procedure wlc_setappicon(const pixels: pcuint32; const w,h: integer);
+                //icon of all toplevels without an own icon
 procedure wlc_setsizeconstraints(const win: twlwindow; const minw,minh,maxw,maxh: integer);
 procedure wlc_setmaximized(const win: twlwindow; const value: boolean);
 procedure wlc_setfullscreen(const win: twlwindow; const value: boolean);
@@ -220,6 +235,9 @@ var
  viewporter,fracmgr: pointer;   //wp_viewporter, wp_fractional_scale_manager_v1
  activation: pointer;           //xdg_activation_v1
  tagmgr: pointer;               //xdg_toplevel_tag_manager_v1
+ iconmgr: pointer;              //xdg_toplevel_icon_manager_v1
+ appiconpix: ticonpix;          //icon for the toplevels without an own icon
+ appiconsize: integer;          //0 = none
  xdgoutmgr,xdgout: pointer;     //zxdg_output_manager_v1, zxdg_output_v1
  logw,logh: integer;            //logical size of the output, 0 = unknown
  outscale: integer = 1;         //integer scale of the output
@@ -257,6 +275,7 @@ var
  kl: twl_keyboard_listener;
  ol: twl_output_listener;
  bl: twl_buffer_listener;
+ iml: txdg_toplevel_icon_manager_v1_listener;
  fsl: twp_fractional_scale_v1_listener;
  xol: tzxdg_output_v1_listener;
   
@@ -541,10 +560,47 @@ begin
 end;
 
 
+function windowiconsurface(const win: twlwindow): psoftsurfacety;
+          //icon of the window or the application icon as surface, nil = none
+var
+ y,sz: integer;
+ po: pcuint32;
+begin
+ if not softvalid(win.iconsurf) then begin
+  win.iconsurf:= nil;
+  if win.iconsize > 0 then begin
+   po:= @win.iconpix[0];
+   sz:= win.iconsize;
+  end
+  else begin
+   if appiconsize > 0 then begin
+    po:= @appiconpix[0];
+    sz:= appiconsize;
+   end
+   else begin
+    po:= nil;
+    sz:= 0;
+   end;
+  end;
+  if sz > 0 then begin
+   win.iconsurf:= createsoftsurface(sz,sz);
+   if win.iconsurf <> nil then begin
+    for y:= 0 to sz-1 do begin
+     move(pointer(ptruint(po) + ptruint(y*sz*4))^,
+          pointer(ptruint(win.iconsurf^.pixels) + ptruint(y*win.iconsurf^.pitch))^,
+          sz*4);
+    end;
+   end;
+  end;
+ end;
+ result:= win.iconsurf;
+end;
+
 procedure drawdecoration(const win: twlwindow; const dst: psoftsurfacety);
 var
  ow,oh,b,i,x0,cx,cy,tw,bar: integer;
  hc,gc: longword;
+ isurf: psoftsurfacety;
 begin
  ow:= outw(win);
  oh:= outh(win);
@@ -606,6 +662,13 @@ begin
     softdrawline(dst,cx - 5,cy + 4,cx + 5,cy + 4,gc,255);
     softdrawline(dst,cx - 5,cy + 5,cx + 5,cy + 5,gc,255);
    end;
+  end;
+ end;
+ if ow >= 4 * wl_btnw then begin             //icon at the left of the title
+  isurf:= windowiconsurface(win);
+  if isurf <> nil then begin
+   softcopyscaled(dst,softrect(8,(wl_barheight - 20) div 2,20,20),
+                       isurf,softrect(0,0,isurf^.width,isurf^.height),true);
   end;
  end;
  tw:= ow - 6 * wl_btnw;                   //centered between symmetric margins
@@ -984,10 +1047,147 @@ begin
 end;
 
 
+//toplevel icons
+
+procedure freeicon(const win: twlwindow);
+begin
+ with win do begin
+  if iconobj <> nil then begin
+   xdg_toplevel_icon_v1_destroy(iconobj);   //the toplevel keeps its icon
+   iconobj:= nil;
+  end;
+  if iconbuf <> nil then begin
+   wl_buffer_destroy(iconbuf);              //after the icon object
+   iconbuf:= nil;
+  end;
+  if iconmem <> nil then begin
+   fpmunmap(iconmem,iconmemsize);
+   iconmem:= nil;
+  end;
+  iconmemsize:= 0;
+ end;
+end;
+
+procedure makesquareicon(const src: pcuint32; const w,h: integer;
+                                    out dst: ticonpix; out size: integer);
+          //copies the icon into the middle of a transparent square, the
+          //protocol wants square buffers
+var
+ x,y,ox,oy: integer;
+ ps: pcuint32;
+begin
+ dst:= nil;
+ size:= 0;
+ if (src = nil) or (w <= 0) or (h <= 0) or (w > 1024) or (h > 1024) then begin
+  exit;
+ end;
+ size:= w;
+ if h > size then begin
+  size:= h;
+ end;
+ setlength(dst,size*size);
+ fillchar(dst[0],size*size*sizeof(cuint32),0);
+ ox:= (size - w) div 2;
+ oy:= (size - h) div 2;
+ ps:= src;
+ for y:= 0 to h-1 do begin
+  for x:= 0 to w-1 do begin
+   dst[(oy+y)*size + ox + x]:= ps^;
+   inc(ps);
+  end;
+ end;
+end;
+
+procedure applyicon(const win: twlwindow);
+          //sends the icon of the window, or the application icon, to the
+          //compositor. The toplevel must exist.
+var
+ s,fd,i,sz: integer;
+ mem: pointer;
+ pool: pointer;
+ src: ticonpix;
+ d: pcuint32;
+ v,a: cuint32;
+ hadicon: boolean;
+begin
+ if win = nil then begin
+  exit;
+ end;
+ hadicon:= win.iconobj <> nil;
+ freeicon(win);
+ if (win.toplevel = nil) or (iconmgr = nil) or (shm = nil) then begin
+  if wlc_debug and (win.toplevel <> nil) and (iconmgr = nil) then begin
+   writeln('no xdg_toplevel_icon_manager_v1 in the compositor, icon not sent');
+   flush(system.output);
+  end;
+  exit;
+ end;
+ if win.iconsize > 0 then begin
+  src:= win.iconpix;
+  s:= win.iconsize;
+ end
+ else begin
+  src:= appiconpix;
+  s:= appiconsize;
+ end;
+ if s <= 0 then begin
+  if hadicon then begin               //back to the icon of the desktop file
+   xdg_toplevel_icon_manager_v1_set_icon(iconmgr,win.toplevel,nil);
+  end;
+  exit;
+ end;
+ sz:= s*s*4;
+ fd:= memfd_create('mseguiwlicon',0);
+ if fd < 0 then begin
+  exit;
+ end;
+ fpftruncate(fd,sz);
+ mem:= fpmmap(nil,sz,PROT_READ or PROT_WRITE,MAP_SHARED,fd,0);
+ if mem = pointer(-1) then begin
+  fpclose(fd);
+  exit;
+ end;
+ d:= pcuint32(mem);
+ for i:= 0 to s*s-1 do begin           //wl_shm argb8888 is premultiplied
+  v:= src[i];
+  a:= v shr 24;
+  if a = 0 then begin
+   v:= 0;
+  end
+  else begin
+   if a <> 255 then begin
+    v:= (a shl 24) or
+        ((((v shr 16) and $ff) * a + 127) div 255) shl 16 or
+        ((((v shr 8) and $ff) * a + 127) div 255) shl 8 or
+        (((v and $ff) * a + 127) div 255);
+   end;
+  end;
+  d^:= v;
+  inc(d);
+ end;
+ pool:= wl_shm_create_pool(shm,fd,sz);
+ fpclose(fd);
+ win.iconmem:= mem;
+ win.iconmemsize:= sz;
+ win.iconbuf:= wl_shm_pool_create_buffer(pool,0,s,s,s*4,wl_shm_format_argb8888);
+ wl_shm_pool_destroy(pool);             //the buffer keeps the memory alive
+ win.iconobj:= xdg_toplevel_icon_manager_v1_create_icon(iconmgr);
+ xdg_toplevel_icon_v1_add_buffer(win.iconobj,win.iconbuf,1);
+ xdg_toplevel_icon_manager_v1_set_icon(iconmgr,win.toplevel,win.iconobj);
+ if wlc_debug then begin
+  writeln('icon sent to the compositor, size ',s,'x',s);
+  flush(system.output);
+ end;
+end;
+
 //windows
 
 destructor twlwindow.destroy;
 begin
+ freeicon(self);
+ if iconsurf <> nil then begin
+  freesoftsurface(iconsurf);
+ end;
  if back <> nil then begin
   freesoftsurface(back);
  end;
@@ -1222,6 +1422,7 @@ begin
    if (tagmgr <> nil) and (tag <> '') then begin
     xdg_toplevel_tag_manager_v1_set_toplevel_tag(tagmgr,toplevel,pchar(tag));
    end;
+   applyicon(win);
    if (parent <> nil) and (parent.toplevel <> nil) then begin
     xdg_toplevel_set_parent(toplevel,parent.toplevel);
    end;
@@ -1349,6 +1550,43 @@ begin
   if (win.toplevel <> nil) and (tagmgr <> nil) and (atag <> '') then begin
    xdg_toplevel_tag_manager_v1_set_toplevel_tag(tagmgr,win.toplevel,
                                                                  pchar(atag));
+  end;
+ end;
+end;
+
+procedure wlc_seticon(const win: twlwindow; const pixels: pcuint32;
+                                                     const w,h: integer);
+begin
+ if win <> nil then begin
+  makesquareicon(pixels,w,h,win.iconpix,win.iconsize);
+  if win.iconsurf <> nil then begin
+   freesoftsurface(win.iconsurf);
+  end;
+  if win.toplevel <> nil then begin
+   applyicon(win);
+  end;
+  if win.visible then begin
+   wlc_present(win);               //title bar shows the new icon
+  end;
+ end;
+end;
+
+procedure wlc_setappicon(const pixels: pcuint32; const w,h: integer);
+var
+ i: integer;
+begin
+ makesquareicon(pixels,w,h,appiconpix,appiconsize);
+ for i:= 0 to high(windows) do begin
+  if windows[i].iconsize = 0 then begin
+   if windows[i].iconsurf <> nil then begin
+    freesoftsurface(windows[i].iconsurf);
+   end;
+   if windows[i].toplevel <> nil then begin
+    applyicon(windows[i]);
+   end;
+   if windows[i].visible then begin
+    wlc_present(windows[i]);
+   end;
   end;
  end;
 end;
@@ -2637,6 +2875,16 @@ begin
  end;
  if s = 'xdg_toplevel_tag_manager_v1' then begin
   tagmgr:= wl_registry_bind(reg,name,@xdg_toplevel_tag_manager_v1_interface,1);
+ end;
+ if s = 'xdg_toplevel_icon_manager_v1' then begin
+  iconmgr:= wl_registry_bind(reg,name,
+                           @xdg_toplevel_icon_manager_v1_interface,1);
+  if wlc_debug then begin
+   writeln('compositor supports xdg_toplevel_icon_manager_v1');
+   flush(system.output);
+  end;
+  xdg_toplevel_icon_manager_v1_noop_listener(iml);   //icon_size, done: unused
+  xdg_toplevel_icon_manager_v1_add_listener(iconmgr,@iml,nil);
  end;
  if s = 'zxdg_output_manager_v1' then begin
   xdgoutmgr:= wl_registry_bind(reg,name,@zxdg_output_manager_v1_interface,1);
